@@ -588,7 +588,7 @@ Function CaptureImage()
     ; Parameter 9 = Compression (PNG compression 0-9)
     ; Menu (hide HUD/menus) is the 19th parameter and must match the C++ binding exactly.
     ; -----------------------------------------------------------------------
-    String startResult = Printscreen_Formula_script.TakePhoto( basePath,  imageType,  jpg_Compression,  Mode,  Duration,  Fps, LoopCount,  DeltaMode, Compression,  VideoDuration,  TargetResolution, VideoFrameRate,  QualityPreset,  VideoBitrate,  KeyframeInterval,  EncoderPreference,  RateControl, VideoContainer, Menu)
+    String startResult = Printscreen_Formula_script.TakePhoto( Path,  imageType,  jpg_Compression,  Mode,  Duration,  Fps, LoopCount,  DeltaMode, Compression,  VideoDuration,  TargetResolution, VideoFrameRate,  QualityPreset,  VideoBitrate,  KeyframeInterval,  EncoderPreference,  RateControl, VideoContainer, Menu)
 
     if (StringUtil.Find(startResult, "Started:") == 0)
         ; Accepted. Remember which capture we are waiting on; the completion

@@ -86,12 +86,23 @@ Set in the top-level `CMakeLists.txt`:
 
 Sources are in `Papyrus Scripts/*.psc`. `Printscreen_MCM_Script.psc` extends
 `SKI_ConfigBase`, so the SkyUI SDK sources must be on the import path.
-Compile with the Creation Kit compiler, for example:
+Compile with `tools/Compile-Papyrus.ps1`, which finds the Creation Kit
+compiler and the SKSE and vanilla script sources under the Skyrim install and
+writes the `.pex` files to `Papyrus Scripts/Compiled/`. The SkyUI SDK is not
+part of the game install, so point the script at it:
+
+```powershell
+.\tools\Compile-Papyrus.ps1 -SkyUISdk "<SkyUI SDK>\Scripts\Source"
+# or set it once:  $env:SKYUI_SDK = "<SkyUI SDK>\Scripts\Source"
+```
+
+The full compiler output goes to `Papyrus Scripts/Compiled/CompileLog.txt`.
+The equivalent manual command is:
 
 ```powershell
 & "$CK\Papyrus Compiler\PapyrusCompiler.exe" "Papyrus Scripts" -all `
     -f="TESV_Papyrus_Flags.flg" `
-    -i="Papyrus Scripts;$SkyUISDK\Scripts\Source;$SkyrimData\Scripts\Source" `
+    -i="Papyrus Scripts;$SkyrimData\Scripts\Source;$SkyUISDK\Scripts\Source;$SkyrimData\Source\Scripts" `
     -o="Papyrus Scripts\Compiled"
 ```
 
@@ -102,6 +113,8 @@ Compiled `.pex` files are ignored by git and are expected in
 
 - `tools/Package-Mod.ps1` assembles `dist/Printscreen.7z` for Nexus from the
   built DLL, compiled scripts, the `mod/` payload, and the license files.
+  It refuses to package if any `.pex` is older than its `.psc`
+  (`-AllowStale` overrides).
 - `tools/Make-CorrespondingSource.ps1` assembles
   `dist/Printscreen-<version>-corresponding-source.7z` from the git tree,
   the fetched CommonLibSSE-NG and hde64 sources in `build/_deps`, and the

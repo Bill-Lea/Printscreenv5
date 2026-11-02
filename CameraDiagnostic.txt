@@ -1,0 +1,1257 @@
+﻿PRINTSCREENV5 CAMERA INTERFACE DIAGNOSTIC
+Date: 10/28/2026 19:11:10
+Project: C:\CodePackages\PrintscreenV5
+CommonLib: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src
+
+============================================================
+COMMONLIBSSE-NG VERSION
+============================================================
+Git tag: v6.4.0
+Git commit: e7863a71523a2896c92ea9d3105c0d121dcdba0d
+Expected commit: e7863a71523a2896c92ea9d3105c0d121dcdba0d
+STATUS: PASS - Correct CommonLibSSE-NG commit.
+
+============================================================
+CAMERA HEADER FILES
+============================================================
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSCameraPath.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSCameraShot.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCubeMapCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMapCameraCallbacks.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMatrix3.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiQuaternion.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiTransform.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\R\RaceSexCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h
+
+============================================================
+HEADER: PlayerCamera.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h
+
+    1: #pragma once
+    2: 
+    3: #include "RE/B/BSAtomic.h"
+    4: #include "RE/B/BSPointerHandle.h"
+    5: #include "RE/B/BSTArray.h"
+    6: #include "RE/B/BSTSingleton.h"
+    7: #include "RE/B/BSTSmartPointer.h"
+    8: #include "RE/N/NiPoint3.h"
+    9: #include "RE/T/TESCamera.h"
+   10: #include "REL/RuntimeDataAccessors.h"
+   11: 
+   12: namespace RE
+   13: {
+   14: 	class bhkRigidBody;
+   15: 	class bhkSimpleShapePhantom;
+   16: 	class NiRefObject;
+   17: 	class TESCameraState;
+   18: 
+   19: 	struct CameraStates
+   20: 	{
+   21: 		enum CameraState : std::uint32_t
+   22: 		{
+   23: 			kFirstPerson = 0,
+   24: 			kAutoVanity,
+   25: 			kVATS,
+   26: 			kFree,
+   27: 			kIronSights,
+   28: 			kFurniture,
+   29: 			kPCTransition,
+   30: 			kTween,
+   31: 			kAnimated,
+   32: 			kThirdPerson,
+   33: 			kMount,
+   34: 			kBleedout,
+   35: 			kDragon,
+   36: 			kTotal,
+   37: 
+   38: 			// VR has kVR in between Animated and ThirdPerson
+   39: 			kVR = 9,
+   40: 			kVRThirdPerson,
+   41: 			kVRMount,
+   42: 			kVRBleedout,
+   43: 			kVRDragon,
+   44: 			kVRTotal
+   45: 		};
+   46: 	};
+   47: 	using CameraState = CameraStates::CameraState;
+   48: 
+   49: 	class PlayerCamera :
+   50: 		public TESCamera,                     // 000
+   51: 		public BSTSingletonSDM<PlayerCamera>  // 038
+   52: 	{
+   53: 	public:
+   54: 		inline static constexpr auto RTTI = RTTI_PlayerCamera;
+   55: 		inline static constexpr auto VTABLE = VTABLE_PlayerCamera;
+   56: 
+   57: 		struct Unk120
+   58: 		{
+   59: 			NiPointer<bhkSimpleShapePhantom> unk00;  // 00
+   60: 			NiPointer<bhkSimpleShapePhantom> unk08;  // 08
+   61: 		};
+   62: 		static_assert(sizeof(Unk120) == 0x10);
+   63: 
+   64: 		~PlayerCamera() override;  // 00
+   65: 
+   66: 		struct RUNTIME_DATA
+   67: 		{
+   68: #define RUNTIME_DATA_CONTENT                                                                                  \
+   69: 	BSTSmallArray<TESCameraState*, CameraStates::kTotal> tempReturnStates;                   /* 040, VR 040*/ \
+   70: 	BSTSmartPointer<TESCameraState>                      cameraStates[CameraStates::kTotal]; /* 0B8, VR 0C0*/ \
+   71: 	Unk120*                                              unk120;                             /* 120, VR 130*/ \
+   72: 	NiPointer<bhkRigidBody>                              rigidBody;                          /* 128, VR 138*/ \
+   73: 	RefHandle                                            objectFadeHandle;                   /* 130, VR 140*/ \
+   74: 	mutable BSSpinLock                                   lock;                               /* 134, VR 14C*/
+   75: 
+   76: 			RUNTIME_DATA_CONTENT
+   77: 		};
+   78: 		static_assert(sizeof(RUNTIME_DATA) == 0x100);
+   79: 		static_assert(offsetof(RUNTIME_DATA, cameraStates) == 0x78);
+   80: 		static_assert(offsetof(RUNTIME_DATA, rigidBody) == 0xE8);
+   81: 		static_assert(offsetof(RUNTIME_DATA, objectFadeHandle) == 0xF0);
+   82: 		static_assert(offsetof(RUNTIME_DATA, lock) == 0xF4);
+   83: 
+   84: 		struct VR_RUNTIME_DATA
+   85: 		{
+   86: #define VR_RUNTIME_DATA_CONTENT                                                                                                             \
+   87: 	BSTSmallArray<TESCameraState*, CameraStates::kVRTotal> tempReturnStates;                     /* 040, VR 040*/                           \
+   88: 	BSTSmartPointer<TESCameraState>                        cameraStates[CameraStates::kVRTotal]; /* 0B8, VR 0C0*/                           \
+   89: 	Unk120*                                                unk120;                               /* 120, VR 130*/                           \
+   90: 	NiPointer<bhkRigidBody>                                rigidBody;                            /* 128, VR 138*/                           \
+   91: 	RefHandle                                              objectFadeHandle;                     /* 130, VR 140*/                           \
+   92: 	RefHandle                                              unk144;                               /* VR 144 - default 0xFFFFFFFF, VR-only */ \
+   93: 	bool                                                   unk148;                               /* VR 148 - VR-only */                     \
+   94: 	std::uint8_t                                           pad149[3];                            /* VR 149 */                               \
+   95: 	mutable BSSpinLock                                     lock;                                 /* 134, VR 14C*/                           \
+   96: 	std::uint32_t                                          unk154;                               /* VR 154 - VR-only */
+   97:             VR_RUNTIME_DATA_CONTENT
+   98: 		};
+   99: 		static_assert(sizeof(VR_RUNTIME_DATA) == 0x118);
+  100: 		static_assert(offsetof(VR_RUNTIME_DATA, cameraStates) == 0x80);
+  101: 		static_assert(offsetof(VR_RUNTIME_DATA, unk120) == 0xF0);
+  102: 		static_assert(offsetof(VR_RUNTIME_DATA, rigidBody) == 0xF8);
+  103: 		static_assert(offsetof(VR_RUNTIME_DATA, objectFadeHandle) == 0x100);
+  104: 		static_assert(offsetof(VR_RUNTIME_DATA, unk144) == 0x104);
+  105: 		static_assert(offsetof(VR_RUNTIME_DATA, unk148) == 0x108);
+  106: 		static_assert(offsetof(VR_RUNTIME_DATA, lock) == 0x10C);
+  107: 		static_assert(offsetof(VR_RUNTIME_DATA, unk154) == 0x114);
+  108: 
+  109: 		struct RUNTIME_DATA2
+  110: 		{
+  111: #define RUNTIME_DATA2_CONTENT                                                                                               \
+  112: 	float    worldFOV;                 /* 13C, VR 158*/                                                                     \
+  113: 	float    firstPersonFOV;           /* 140, VR 15c*/                                                                     \
+  114: 	NiPoint3 pos;                      /* 144, VR 160 - cached camera-anchor position; recomputed from the camera */        \
+  115: 									   /*                node's world position or actor-root + eye-level offset, */         \
+  116: 									   /*                cf. ThirdPersonState::collisionPos's cache+valid-flag pattern */   \
+  117: 	float         idleTimer;           /* 150, VR 16c - countdown to auto-vanity camera when idle */                        \
+  118: 	float         yaw;                 /* 154, VR 170 - target's heading + per-state offset, radians, set by UpdateYaw() */ \
+  119: 	std::uint32_t unk158;              /* 158 - ?*/                                                                         \
+  120: 	std::uint32_t unk15C;              /* 15C - ?*/                                                                         \
+  121: 	bool          allowAutoVanityMode; /* 160, VR 17c - default depends on a game setting */                                \
+  122: 	bool          bowZoomedIn;         /* 161, VR 17d - default false*/                                                     \
+  123: 	bool          isWeapSheathed;      /* 162, VR 17e - default true*/                                                      \
+  124: 	bool          isProcessed;         /* 163, VR 17f - default false*/                                                     \
+  125: 	std::uint8_t  unk164;              /* 164*/                                                                             \
+  126: 	std::uint8_t  unk165;              /* 165*/                                                                             \
+  127: 	std::uint16_t pad166;              /* 166*/
+  128: 			RUNTIME_DATA2_CONTENT
+  129: 		};
+  130: 		static_assert(sizeof(RUNTIME_DATA2) == 0x2c);
+  131: 
+  132: 		// override (TESCamera)
+  133: 		void SetCameraRoot(NiPointer<NiNode> a_root) override;  // 01
+  134: 
+  135: 		static PlayerCamera* GetSingleton();
+  136: 
+  137: 		bool                          ForceFirstPerson();
+  138: 		bool                          ForceThirdPerson();
+  139: 		[[nodiscard]] static NiPoint3 GetActiveCameraPosition();
+  140: 		bool                          IsInBleedoutMode() const;
+  141: 		bool                          IsInFirstPerson() const;
+  142: 		bool                          IsInFreeCameraMode() const;
+  143: 		bool                          IsInThirdPerson() const;
+  144: 		void                          PushCameraState(CameraState a_state);
+  145: 		void                          ToggleFreeCameraMode(bool a_freezeTime);
+  146: 		void                          Update();
+  147: 		void                          UpdateThirdPerson(bool a_weaponDrawn);
+  148: 		bool                          CheckCameraCollision(NiPoint3& a_pos, bool a_fadeCharacter);
+  149: 		void                          UpdateYaw();
+  150: 
+  151: 		RUNTIME_DATA_ACCESSOR(RUNTIME_DATA, 0x40, 0);
+  152: 
+  153: 		VR_ONLY_POINTER_ACCESSOR(VR_RUNTIME_DATA, GetVRRuntimeData, 0x40);
+  154: 		RUNTIME_DATA_ACCESSOR_EX(RUNTIME_DATA2, GetRuntimeData2, 0x13c, 0x158);
+  155: 
+  156: 		// cameraStates shifts offset per runtime AND VR's enum inserts kVR
+  157: 		// before kThirdPerson/kMount, shifting indices too -- pass the SE/AE
+  158: 		// and VR slot for the same state, e.g. IsCurrentState(kThirdPerson, kVRThirdPerson).
+  159: 		[[nodiscard]] inline bool IsCurrentState(CameraState a_seState, CameraState a_vrState) const noexcept
+  160: 		{
+  161: 			if (REL::Module::IsVR()) {
+  162: 				return currentState == GetVRRuntimeData()->cameraStates[a_vrState];
+  163: 			}
+  164: 			return currentState == GetRuntimeData().cameraStates[a_seState];
+  165: 		}
+  166: 		std::uint8_t  pad039;        // 039
+  167: 		std::uint16_t pad03A;        // 03A
+  168: 		ActorHandle   cameraTarget;  // 03C
+  169: #if defined(EXCLUSIVE_SKYRIM_FLAT)
+  170: 		RUNTIME_DATA_CONTENT;
+  171: 		RUNTIME_DATA2_CONTENT;
+  172: #elif defined(EXCLUSIVE_SKYRIM_VR)
+  173: 		VR_RUNTIME_DATA_CONTENT;
+  174: 		RUNTIME_DATA2_CONTENT;
+  175: #endif
+  176: 
+  177: 	private:
+  178: 		// VR requires a_cameraState with kVR enums > kAnimated
+  179: 		bool QCameraEquals(CameraState a_cameraState) const;
+  180: 	};
+  181: 	STATIC_ASSERT_SIZE(PlayerCamera, 0x168, 0x168, 0x188, 0x40);
+  182: }
+  183: #undef RUNTIME_DATA_CONTENT
+  184: #undef VR_RUNTIME_DATA_CONTENT
+  185: #undef RUNTIME_DATA2_CONTENT
+
+============================================================
+HEADER: TESCamera.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h
+
+    1: #pragma once
+    2: 
+    3: #include "RE/B/BSTPoint.h"
+    4: #include "RE/B/BSTSmartPointer.h"
+    5: #include "RE/N/NiNode.h"
+    6: #include "RE/N/NiSmartPointer.h"
+    7: 
+    8: namespace RE
+    9: {
+   10: 	class TESCameraState;
+   11: 
+   12: 	class TESCamera
+   13: 	{
+   14: 	public:
+   15: 		inline static constexpr auto RTTI = RTTI_TESCamera;
+   16: 		inline static constexpr auto VTABLE = VTABLE_TESCamera;
+   17: 
+   18: 		virtual ~TESCamera();  // 00
+   19: 
+   20: 		virtual void SetCameraRoot(NiPointer<NiNode> a_root);  // 01 - { if (cameraRoot != a_root) cameraRoot = a_root; }
+   21: 		virtual void Update();                                 // 02
+   22: 
+   23: 		void SetState(TESCameraState* a_state);
+   24: 
+   25: 		// members
+   26: 		BSTPoint2<float>                rotationInput;     // 08
+   27: 		BSTPoint3<float>                translationInput;  // 10
+   28: 		float                           zoomInput;         // 1C
+   29: 		NiPointer<NiNode>               cameraRoot;        // 20
+   30: 		BSTSmartPointer<TESCameraState> currentState;      // 28
+   31: 		bool                            enabled;           // 30
+   32: 		std::uint8_t                    pad31;             // 31
+   33: 		std::uint16_t                   pad32;             // 32
+   34: 		std::uint32_t                   pad34;             // 34
+   35: 	};
+   36: 	static_assert(sizeof(TESCamera) == 0x38);
+   37: }
+
+============================================================
+HEADER: NiCamera.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h
+
+    1: #pragma once
+    2: 
+    3: #include "RE/B/BSTArray.h"
+    4: #include "RE/N/NiAVObject.h"
+    5: #include "RE/N/NiFrustum.h"
+    6: #include "RE/N/NiPoint3.h"
+    7: #include "RE/N/NiRect.h"
+    8: #include "REL/RuntimeDataAccessors.h"
+    9: 
+   10: namespace RE
+   11: {
+   12: 	class NiMatrix44;
+   13: 	class NiCamera : public NiAVObject
+   14: 	{
+   15: 	public:
+   16: 		inline static constexpr auto RTTI = RTTI_NiCamera;
+   17: 		inline static constexpr auto Ni_RTTI = NiRTTI_NiCamera;
+   18: 		inline static constexpr auto VTABLE = VTABLE_NiCamera;
+   19: 
+   20: 		struct RUNTIME_DATA
+   21: 		{
+   22: #define RUNTIME_DATA_CONTENT float worldToCam[4][4]; /* 0 */
+   23: 			RUNTIME_DATA_CONTENT
+   24: 		};
+   25: 		static_assert(sizeof(RUNTIME_DATA) == 0x40);
+   26: 
+   27: 		// VR Layout
+   28: 		struct RUNTIME_DATA_VR
+   29: 		{
+   30: #define RUNTIME_DATA_CONTENT_VR                                                              \
+   31: 	float                   worldToCam[4][4];   /* 00 */                                     \
+   32: 	NiFrustum*              viewFrustumBuffer;  /* 40 - UpdateProjection writes here */      \
+   33: 	NiFrustum*              viewFrustumArray;   /* 48 - per-eye frustums for GetNearPlane */ \
+   34: 	BSTArray<NiRect<float>> eyeViewportRects;   /* 50 */                                     \
+   35: 	BSTArray<NiMatrix44>    eyeViewMatrices;    /* 68 */                                     \
+   36: 	void*                   eyeCullingProcs[2]; /* 80 */                                     \
+   37: 	std::uint32_t           unk1C8;             /* 90 */
+   38: 
+   39: 			RUNTIME_DATA_CONTENT_VR
+   40: 		};
+   41: 		static_assert(sizeof(RUNTIME_DATA_VR) == 0x98);
+   42: 		static_assert(offsetof(RUNTIME_DATA_VR, viewFrustumBuffer) == 0x40);
+   43: 		static_assert(offsetof(RUNTIME_DATA_VR, viewFrustumArray) == 0x48);
+   44: 		static_assert(offsetof(RUNTIME_DATA_VR, eyeViewportRects) == 0x50);
+   45: 		static_assert(offsetof(RUNTIME_DATA_VR, eyeViewMatrices) == 0x68);
+   46: 		static_assert(offsetof(RUNTIME_DATA_VR, eyeCullingProcs) == 0x80);
+   47: 		static_assert(offsetof(RUNTIME_DATA_VR, unk1C8) == 0x90);
+   48: 
+   49: 		struct RUNTIME_DATA2
+   50: 		{
+   51: #define RUNTIME_DATA2_CONTENT                \
+   52: 	NiFrustum     viewFrustum;      /* 00 */ \
+   53: 	float         minNearPlaneDist; /* 1C */ \
+   54: 	float         maxFarNearRatio;  /* 20 */ \
+   55: 	NiRect<float> port;             /* 24 */ \
+   56: 	float         lodAdjust;        /* 34 */
+   57: 
+   58: 			RUNTIME_DATA2_CONTENT
+   59: 		};
+   60: 		static_assert(sizeof(RUNTIME_DATA2) == 0x38);
+   61: 
+   62: 		~NiCamera() override;  // 00
+   63: 
+   64: 		// override (NiAVObject)
+   65: 		const NiRTTI* GetRTTI() const override;                           // 02
+   66: 		NiObject*     CreateClone(NiCloningProcess& a_cloning) override;  // 17
+   67: 		void          LoadBinary(NiStream& a_stream) override;            // 18 - { return; }
+   68: 		void          LinkObject(NiStream& a_stream) override;            // 19 - { return; }
+   69: 		bool          RegisterStreamables(NiStream& a_stream) override;   // 1A
+   70: 		void          SaveBinary(NiStream& a_stream) override;            // 1B - { return; }
+   71: 		bool          IsEqual(NiObject* a_object) override;               // 1C
+   72: #if defined(EXCLUSIVE_SKYRIM_FLAT)
+   73: 		// The following are virtual functions past the point where VR compatibility breaks.
+   74: 		void UpdateWorldBound() override;                     // 2F - { return; }
+   75: 		void UpdateWorldData(NiUpdateData* a_data) override;  // 30
+   76: #endif
+   77: 
+   78: 		static bool BoundInFrustum(const NiBound& a_bound, RE::NiCamera* a_camera);
+   79: 		bool        NodeInFrustum(NiAVObject* a_node);
+   80: 		bool        PointInFrustum(const NiPoint3& a_point, float a_radius);
+   81: 
+   82: 		bool        WindowPointToRay(std::int32_t a_x, std::int32_t a_y, NiPoint3& a_origin, NiPoint3& a_dir, float a_windowWidth, float a_windowHeight);
+   83: 		bool        WorldPtToScreenPt3(const NiPoint3& a_point, float& a_xOut, float& a_yOut, float& a_zOut, float a_zeroTolerance);
+   84: 		static bool WorldPtToScreenPt3(const float a_matrix[4][4], const NiRect<float>& a_port, const NiPoint3& a_point, float& a_xOut, float& a_yOut, float& a_zOut, float a_zeroTolerance);
+   85: 
+   86: 		// Called by CreateClone: copies worldToCam, viewFrustum, and world.translate onto a_target.
+   87: 		void CopyMembers(NiCamera* a_target, NiCloningProcess& a_cloning);
+   88: 
+   89: 		RUNTIME_DATA_ACCESSOR(RUNTIME_DATA, 0x110, 0);
+   90: 		RUNTIME_DATA_ACCESSOR_EX(RUNTIME_DATA2, GetRuntimeData2, 0x150, 0x1D0);
+   91: 		VR_RUNTIME_DATA_ACCESSOR(RUNTIME_DATA_VR, GetVRRuntimeData, 0x138);
+   92: 
+   93: 		// return left in VR
+   94: 		[[nodiscard]] float GetNearPlane() const
+   95: 		{
+   96: 			if (REL::Module::IsVR()) {
+   97: 				return GetVRRuntimeData().viewFrustumArray->fNear;
+   98: 			}
+   99: 			// Fallback to Flat data
+  100: 			return GetRuntimeData2().viewFrustum.fNear;
+  101: 		}
+  102: 
+  103: #if defined(EXCLUSIVE_SKYRIM_FLAT)
+  104: 		RUNTIME_DATA_CONTENT;   // 110
+  105: 		RUNTIME_DATA2_CONTENT;  // 150
+  106: #elif defined(EXCLUSIVE_SKYRIM_VR)
+  107: 		RUNTIME_DATA_CONTENT_VR;  // 138
+  108: 		RUNTIME_DATA2_CONTENT;    // 1CC
+  109: #endif
+  110: 	};
+  111: 	STATIC_ASSERT_SIZE(NiCamera, 0x188, 0x188, 0x208, 0x110);
+  112: }
+  113: #undef RUNTIME_DATA_CONTENT
+  114: #undef RUNTIME_DATA_CONTENT_VR
+  115: #undef RUNTIME_DATA2_CONTENT
+
+============================================================
+HEADER: TESCameraState.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h
+
+    1: #pragma once
+    2: 
+    3: #include "RE/B/BSIntrusiveRefCounted.h"
+    4: #include "RE/B/BSTSmartPointer.h"
+    5: #include "RE/P/PlayerCamera.h"
+    6: 
+    7: #include "REL/Common.h"
+    8: 
+    9: namespace RE
+   10: {
+   11: 	class BGSLoadFormBuffer;
+   12: 	class BGSSaveFormBuffer;
+   13: 	class NiPoint3;
+   14: 	class NiQuaternion;
+   15: 	class TESCamera;
+   16: 
+   17: 	class TESCameraState : public BSIntrusiveRefCounted
+   18: 	{
+   19: 	public:
+   20: 		inline static constexpr auto RTTI = RTTI_TESCameraState;
+   21: 		inline static constexpr auto VTABLE = VTABLE_TESCameraState;
+   22: 
+   23: 		virtual ~TESCameraState();  // 00
+   24: 
+   25: 		// add
+   26: 		virtual void Begin();  // 01 - { return; }
+   27: 		virtual void End();    // 02 - { return; }
+   28: #if defined(EXCLUSIVE_SKYRIM_FLAT)
+   29: 		// Function doesn't exist in SE/AE-only builds
+   30: #elif defined(EXCLUSIVE_SKYRIM_VR)
+   31: 		virtual void Unk_03();  // 03 - VR only: Directly calls Update
+   32: #else
+   33: 		void Unk_03();  // 03 - Multi-runtime
+   34: #endif
+   35: 		virtual void Update(BSTSmartPointer<TESCameraState>& a_nextState);  // 03/04
+   36: 		virtual void GetRotation(NiQuaternion& a_rotation);                 // 04/05
+   37: 		virtual void GetTranslation(NiPoint3& a_translation);               // 05/06
+   38: 		virtual void SaveGame(BGSSaveFormBuffer* a_buf);                    // 06/07 - { return; }
+   39: 		virtual void LoadGame(BGSLoadFormBuffer* a_buf);                    // 07/08 - { return; }
+   40: 		virtual void Revert(BGSLoadFormBuffer* a_buf);                      // 08/09 - { return; }
+   41: 
+   42: 		// members
+   43: 		std::uint32_t pad0C;   // 0C
+   44: 		TESCamera*    camera;  // 10
+   45: 		CameraState   id;      // 18
+   46: 		std::uint32_t pad1C;   // 1C
+   47: 	};
+   48: 	static_assert(sizeof(TESCameraState) == 0x20);
+   49: }
+
+============================================================
+HEADER: NiTransform.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiTransform.h
+
+    1: #pragma once
+    2: 
+    3: #include "RE/N/NiMatrix3.h"
+    4: #include "RE/N/NiPoint3.h"
+    5: 
+    6: namespace RE
+    7: {
+    8: 	class NiTransform
+    9: 	{
+   10: 	public:
+   11: 		constexpr NiTransform() noexcept
+   12: 		{
+   13: 			translate = { 0.f, 0.f, 0.f };
+   14: 			rotate = NiMatrix3();
+   15: 			scale = 1.0f;
+   16: 		}
+   17: 
+   18: 		NiTransform Invert() const;
+   19: 
+   20: 		bool        operator==(const NiTransform& a_rhs) const;
+   21: 		bool        operator!=(const NiTransform& a_rhs) const;
+   22: 		NiTransform operator*(const NiTransform& a_rhs) const;
+   23: 		NiPoint3    operator*(const NiPoint3& a_point) const;
+   24: 
+   25: 		// add
+   26: 		float GetHeadingAngle(const NiPoint3& a_targPos, bool b_abs = false) const;
+   27: 
+   28: 		// members
+   29: 		NiMatrix3 rotate;     // 00
+   30: 		NiPoint3  translate;  // 24
+   31: 		float     scale;      // 30
+   32: 	};
+   33: 	static_assert(sizeof(NiTransform) == 0x34);
+   34: }
+
+============================================================
+HEADER: NiMatrix3.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMatrix3.h
+
+    1: #pragma once
+    2: 
+    3: namespace RE
+    4: {
+    5: 	class NiPoint3;
+    6: 
+    7: 	class NiMatrix3
+    8: 	{
+    9: 	public:
+   10: 		constexpr NiMatrix3() noexcept
+   11: 		{
+   12: 			entry[0][0] = 1.0f;
+   13: 			entry[0][1] = 0.0f;
+   14: 			entry[0][2] = 0.0f;
+   15: 			entry[1][0] = 0.0f;
+   16: 			entry[1][1] = 1.0f;
+   17: 			entry[1][2] = 0.0f;
+   18: 			entry[2][0] = 0.0f;
+   19: 			entry[2][1] = 0.0f;
+   20: 			entry[2][2] = 1.0f;
+   21: 		}
+   22: 
+   23: 		NiMatrix3(const NiPoint3& a_point);
+   24: 		NiMatrix3(float a_x, float a_y, float a_z);
+   25: 		NiMatrix3(const NiPoint3& a_x, const NiPoint3& a_y, const NiPoint3& a_z);
+   26: 
+   27: 		NiPoint3 GetVectorX() const;
+   28: 		NiPoint3 GetVectorY() const;
+   29: 		NiPoint3 GetVectorZ() const;
+   30: 
+   31: 		bool      Inverse(NiMatrix3& a_in) const;
+   32: 		bool      ToEulerAnglesXYZ(NiPoint3& a_angle) const;
+   33: 		bool      ToEulerAnglesXYZ(float& a_xAngle, float& a_yAngle, float& a_zAngle) const;
+   34: 		void      EulerAnglesToAxesZXY(const NiPoint3& a_angle);
+   35: 		void      EulerAnglesToAxesZXY(float a_xAngle, float a_yAngle, float a_zAngle);
+   36: 		void      SetEulerAnglesXYZ(const NiPoint3& a_point);
+   37: 		void      SetEulerAnglesXYZ(float a_x, float a_y, float a_z);
+   38: 		void      MakeXRotation(float a_angle);
+   39: 		void      MakeYRotation(float a_angle);
+   40: 		void      MakeZRotation(float a_angle);
+   41: 		void      MakeRotation(float a_angle, float a_x, float a_y, float a_z);
+   42: 		void      MakeRotation(float a_angle, const NiPoint3& a_axis);
+   43: 		NiMatrix3 Transpose() const;
+   44: 
+   45: 		bool      operator==(const NiMatrix3& a_rhs) const;
+   46: 		bool      operator!=(const NiMatrix3& a_rhs) const;
+   47: 		NiMatrix3 operator+(const NiMatrix3& a_rhs) const;
+   48: 		NiMatrix3 operator-(const NiMatrix3& a_rhs) const;
+   49: 		NiMatrix3 operator*(const NiMatrix3& a_rhs) const;
+   50: 		NiPoint3  operator*(const NiPoint3& a_point) const;
+   51: 		NiMatrix3 operator*(float a_scalar) const;
+   52: 
+   53: 		// members
+   54: 		float entry[3][3];  // 00
+   55: 	};
+   56: 	static_assert(sizeof(NiMatrix3) == 0x24);
+   57: }
+
+============================================================
+HEADER: NiQuaternion.h
+============================================================
+FILE: C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiQuaternion.h
+
+    1: #pragma once
+    2: 
+    3: #include "NiMatrix3.h"
+    4: 
+    5: namespace RE
+    6: {
+    7: 	class NiQuaternion
+    8: 	{
+    9: 	public:
+   10: 		NiQuaternion() = default;
+   11: 		explicit NiQuaternion(const NiMatrix3& a_mat);
+   12: 		NiQuaternion(float a_x, float a_y, float a_z);
+   13: 		constexpr NiQuaternion(float a_w, float a_x, float a_y, float a_z) :
+   14: 			w(a_w),
+   15: 			x(a_x),
+   16: 			y(a_y),
+   17: 			z(a_z)
+   18: 		{}
+   19: 
+   20: 		constexpr bool operator==(const NiQuaternion& a_rhs) const
+   21: 		{
+   22: 			return (x == a_rhs.x && y == a_rhs.y && z == a_rhs.z && w == a_rhs.w);
+   23: 		}
+   24: 
+   25: 		void Correct(const NiQuaternion& a_to)
+   26: 		{
+   27: 			if (Dot(a_to) < 0.0f) {
+   28: 				Neg();
+   29: 			}
+   30: 		}
+   31: 		constexpr float Dot(NiQuaternion const& a_qt) const
+   32: 		{
+   33: 			return w * a_qt.w + x * a_qt.x + y * a_qt.y + z * a_qt.z;
+   34: 		}
+   35: 		constexpr void Neg()
+   36: 		{
+   37: 			w = -w;
+   38: 			x = -x;
+   39: 			y = -y;
+   40: 			z = -z;
+   41: 		}
+   42: 
+   43: 		void           SetEulerAnglesXYZ(float a_x, float a_y, float a_z);
+   44: 		void           SetRotation(const NiMatrix3& a_mat);
+   45: 		constexpr void ToRotation(NiMatrix3& a_mat) const
+   46: 		{
+   47: 			float _2x = x * 2.0f;
+   48: 			float _2z = z * 2.0f;
+   49: 			float _2x2 = x * _2x;
+   50: 			float _2xw = w * _2x;
+   51: 			float _2y2 = y * y * 2.0f;
+   52: 			float _2yw = w * y * 2.0f;
+   53: 			float _2xy = x * y * 2.0f;
+   54: 			float _2xz = x * _2z;
+   55: 			float _2zw = w * _2z;
+   56: 			float v12 = z * _2z + _2x2;
+   57: 
+   58: 			a_mat.entry[0][0] = 1.0f - (z * _2z + _2y2);
+   59: 			a_mat.entry[1][0] = _2xy + _2zw;
+   60: 			a_mat.entry[0][1] = _2xy - _2zw;
+   61: 			a_mat.entry[2][0] = _2xz - _2yw;
+   62: 			a_mat.entry[0][2] = _2xz + _2yw;
+   63: 			a_mat.entry[1][2] = (y * _2z) - _2xw;
+   64: 			a_mat.entry[1][1] = 1.0f - v12;
+   65: 			a_mat.entry[2][1] = (y * _2z) + _2xw;
+   66: 			a_mat.entry[2][2] = 1.0f - (_2y2 + _2x2);
+   67: 		}
+   68: 		constexpr NiMatrix3 ToRotation() const
+   69: 		{
+   70: 			NiMatrix3 ans;
+   71: 			ToRotation(ans);
+   72: 			return ans;
+   73: 		}
+   74: 
+   75: 		// members
+   76: 		float w;  // 00
+   77: 		float x;  // 04
+   78: 		float y;  // 08
+   79: 		float z;  // 0C
+   80: 
+   81: 	private:
+   82: 		static constexpr std::array<uint32_t, 3> next = { { 1, 2, 0 } };
+   83: 	};
+   84: 	static_assert(sizeof(NiQuaternion) == 0x10);
+   85: }
+
+============================================================
+CAMERA FUNCTIONS AND PROPERTIES
+============================================================
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_NiRTTI.h:47: constexpr REL::VariantID NiRTTI_BSFrustumFOVController(524424, 411005, 0x316d720);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_NiRTTI.h:214: constexpr REL::VariantID NiRTTI_NiMultiTargetTransformController(524061, 410642, 0x316c4b8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:5067: constexpr REL::VariantID RTTI_SkyrimScript____SetPositionFunctor(689444, 397299, 0x1f52f10);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:5068: constexpr REL::VariantID RTTI_SkyrimScript__ConcreteDelayFunctorFactory_SkyrimScript____SetPositionFunctor_6_(689445, 397300, 0x1f52f60);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6132: constexpr REL::VariantID RTTI_NiMultiTargetTransformController(690505, 398360, 0x1f62e60);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6209: constexpr REL::VariantID RTTI_BSFrustumFOVController(690581, 398436, 0x1f63e80);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:7877: constexpr REL::VariantID RTTI_BSShadowFrustumLight(692107, 400151, 0x1f80e90);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4598: constexpr std::array<REL::VariantID, 1>  VTABLE_SkyrimScript____SetPositionFunctor{ REL::VariantID(273982, 218331, 0x1770b08) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4599: constexpr std::array<REL::VariantID, 1>  VTABLE_SkyrimScript__ConcreteDelayFunctorFactory_SkyrimScript____SetPositionFunctor_6_{ REL::VariantID(273983, 218333, 0x1770b48) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:5618: constexpr std::array<REL::VariantID, 1>  VTABLE_NiMultiTargetTransformController{ REL::VariantID(286732, 237557, 0x17fa7d8) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:5690: constexpr std::array<REL::VariantID, 1>  VTABLE_BSFrustumFOVController{ REL::VariantID(287149, 237853, 0x18046a0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:7322: constexpr std::array<REL::VariantID, 1>  VTABLE_BSShadowFrustumLight{ REL::VariantID(305929, 255531, 0x190c090) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:242: #include "RE/B/BSCompoundFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:404: #include "RE/B/BSShadowFrustumLight.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1544: #include "RE/N/NiFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1545: #include "RE/N/NiFrustumPlanes.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1558: #include "RE/N/NiMultiTargetTransformController.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1708: #include "RE/S/SetPositionFunctor.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\Actor.h:384: SKYRIM_REL_VR_VIRTUAL void                SetPosition(const NiPoint3& a_pos, bool a_updateCharController);                                                                                                                        // 0A9
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\Actor.h:525: [[nodiscard]] NiAVObject*               CalculateLOS(const NiPoint3& a_targetPosition, const NiPoint3& a_rayHitPosition, float a_viewCone);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\Actor.h:675: void                                    SetHeading(float a_angle);  // SetRotationZ
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\Actor.h:678: void                                    SetLooking(float a_angle);  // SetRotationX
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\ActorState.h:148: float DoGetRotationSpeed() override;  // 06 - { return 0.0; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AIProcess.h:179: void                    SetHeadtrackTarget(Actor* a_owner, NiPoint3& a_targetPosition);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AutoVanityState.h:28: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSCameraShot.h:126: // Per-frame position/frustum tick.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSSaveLoadGame.h:135: [[nodiscard]] bool GetPositioningPlayerCharacter() const noexcept { return GetRuntimeData2().globalFlags.all(GlobalFlags::kPositioningPlayerCharacter); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkCharacterController.h:84: virtual void          GetPositionImpl(hkVector4& a_pos, bool a_applyCenterOffset) const = 0;                    // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkCharacterController.h:85: virtual void          SetPositionImpl(const hkVector4& a_pos, bool a_applyCenterOffset, bool a_forceWarp) = 0;  // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkCharacterController.h:86: virtual void          GetTransformImpl(hkTransform& a_tranform) const = 0;                                      // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkCharacterController.h:87: virtual void          SetTransformImpl(const hkTransform& a_tranform) = 0;                                      // 05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkCharacterController.h:103: inline void GetPosition(hkVector4& a_pos, bool a_applyCenterOffset) const { return GetPositionImpl(a_pos, a_applyCenterOffset); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:46: virtual void GetPosition(hkVector4& a_outPosition);                                    // 33
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:47: virtual void GetRotation(hkQuaternion& a_outRotation);                                 // 34
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:48: virtual void SetPosition(hkVector4& a_position);                                       // 35
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:49: virtual void SetRotation(hkQuaternion& a_rotation);                                    // 36
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:50: virtual void SetPositionAndRotation(hkVector4& a_position, hkQuaternion& a_rotation);  // 37
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBody.h:53: virtual void GetTransform(hkTransform& a_outTransform);                                // 3A
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:24: void          GetPosition(hkVector4& a_outPosition) override;                                    // 33
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:25: void          GetRotation(hkQuaternion& a_outRotation) override;                                 // 34
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:26: void          SetPosition(hkVector4& a_position) override;                                       // 35
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:27: void          SetRotation(hkQuaternion& a_rotation) override;                                    // 36
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:28: void          SetPositionAndRotation(hkVector4& a_position, hkQuaternion& a_rotation) override;  // 37
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\bhkRigidBodyT.h:30: void          GetTransform(hkTransform& a_outTransform) override;                                // 3A
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:4: #include "RE/N/NiFrustumPlanes.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:12: class BSCompoundFrustum
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:20: BSTArray<NiFrustumPlanes> planes;             // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:22: NiFrustumPlanes           viewFrustum;        // 30
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:28: bool                      skipViewFrustum;    // C4
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCompoundFrustum.h:31: static_assert(sizeof(BSCompoundFrustum) == 0xC8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingJob.h:6: class NiFrustum;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingJob.h:17: BSCompoundFrustum*                           compoundFrustum;             // 18
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingJob.h:18: NiFrustum*                                   frustum;                     // 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingJob.h:21: NiFrustumPlanes*                             frustumPlanes;               // 38
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:12: class BSCompoundFrustum;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:20: class NiFrustumPlanes;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:27: BSCompoundFrustum*               compoundFrustum;             // 18
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:28: NiFrustum*                       frustum;                     // 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:31: NiFrustumPlanes*                 customCullPlanes;            // 38
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSCullingProcess.h:95: BSCompoundFrustum*                                                       compoundFrustum;      // 301A0
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSInvMarker.h:26: RE::NiPoint3 GetRotationEulerAnglesXYZ() const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMemStorage.h:19: std::size_t              GetPosition() const override;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundAABB.h:29: bool          WithinFrustum(NiFrustumPlanes const&) override;            // 29
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundAABB.h:30: bool          CompletelyWithinFrustum(NiFrustumPlanes const&) override;  // 2A
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundOBB.h:28: bool          WithinFrustum(NiFrustumPlanes const&) override;            // 29
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundOBB.h:29: bool          CompletelyWithinFrustum(NiFrustumPlanes const&) override;  // 2A
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundShape.h:38: virtual bool          WithinFrustum(NiFrustumPlanes const&) = 0;            // 29
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMultiBoundShape.h:39: virtual bool          CompletelyWithinFrustum(NiFrustumPlanes const&) = 0;  // 2A
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOcclusionBox.h:3: #include "RE/B/BSCompoundFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOcclusionBox.h:26: NiFrustumPlanes   frustumPlanes[2];  // 054
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOcclusionPlane.h:3: #include "RE/B/BSCompoundFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOcclusionPlane.h:24: bool WithinFrustumDistFirst(const NiFrustumPlanes* a_planes, const NiPoint3* a_point);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOcclusionPlane.h:28: BSCompoundFrustum frustum;  // 50
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOpenVR.h:42: void                       GetProjectionMatrix(NiTransform* a_out, vr::EVREye a_eye, float a_fNearZ, float a_fFarZ) override;                                                                             // 07
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSPortalGraphEntry.h:3: #include "RE/B/BSCompoundFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSPortalGraphEntry.h:23: void AddVisibilityToMap(void* a_space, BSCompoundFrustum* a_compoundFrustum);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSPortalGraphEntry.h:30: BSTHashMap<NiNode*, BSCompoundFrustum*> visibilityMap;            // 38
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSPortalGraphEntry.h:31: BSCompoundFrustum                       compoundFrustum;          // 68
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSceneGraph.h:36: float               cameraFOV;      /* 13C */
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowDirectionalLight.h:19: NiPointer<NiCamera>                   fullFrustumCamera;              /* 578, VR 5D8 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowDirectionalLight.h:20: BSTArray<NiPointer<BSCullingProcess>> fullFrustumCullingProcessArray; /* 580, VR 5E0 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowDirectionalLight.h:32: bool          GetIsFrustumOrDirectionalLight() override;                                                                                                                     // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:8: class BSShadowFrustumLight : public BSShadowLight
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:11: inline static constexpr auto RTTI = RTTI_BSShadowFrustumLight;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:12: inline static constexpr auto VTABLE = VTABLE_BSShadowFrustumLight;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:26: ~BSShadowFrustumLight() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:29: bool GetIsFrustumOrDirectionalLight() override;                                                                                                                     // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:30: bool GetIsFrustumLight() override;                                                                                                                                  // 05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:35: RUNTIME_DATA_ACCESSOR_EX(RUNTIME_DATA, GetShadowFrustumLightRuntimeData, 0x560, 0x5C0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowFrustumLight.h:41: STATIC_ASSERT_SIZE(BSShadowFrustumLight, 0x578, 0x578, 0x5D8, 0x148);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowLight.h:5: #include "RE/N/NiFrustumPlanes.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowLight.h:31: NiFrustumPlanes                clipPlanes;        /* 5C, VR 70 was NiPlane planes[6] */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowLight.h:58: NiFrustumPlanes                clipPlanes;           /* 5C, VR 74 */                          \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowLight.h:117: virtual bool          GetIsFrustumOrDirectionalLight() = 0;                                                                                                                     // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSShadowLight.h:118: virtual bool          GetIsFrustumLight();                                                                                                                                      // 05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundHandle.h:42: bool               SetPosition(NiPoint3 a_pos);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundMessage.h:28: SetPosition = 19,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSStorage.h:33: virtual std::size_t              GetPosition() const = 0;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSystemFileStorage.h:41: std::size_t              GetPosition() const override;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTempEffectSimpleDecal.h:6: #include "RE/N/NiFrustumPlanes.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTempEffectSimpleDecal.h:64: NiFrustumPlanes             planes;           // 098
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTreeManager.h:27: virtual NiCamera* GetCamera() = 0;  // 01
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSVRInterface.h:104: virtual void                       GetProjectionMatrix(NiTransform* a_out, vr::EVREye a_eye, float a_fNearZ, float a_fFarZ);                                                                       // 07
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DelayFunctor.h:25: kSetPosition = 6,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:28: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:34: void SetCameraHandle(RefHandle& a_handle) override;        // 09/0A - { return; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DrawWorld.h:18: float            firstPersonFOV;           // 0C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DrawWorld.h:19: float            worldFOV;                 // 10
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:34: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:50: NiNode*       firstPersonFOVControl;    // 60
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:26: void GetRotation(NiQuaternion& a_rotation) override;                 // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:28: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:141: kViewMatrix3D = 1 << 13
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:151: [[nodiscard]] double           GetFOV() const;                                                                                                                                                                                                                                                                   // Retrieves the perspective Field of View angle on the object.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:152: [[nodiscard]] double           GetRotation() const;                                                                                                                                                                                                                                                              // Retrieves the rotation of the display object.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:155: [[nodiscard]] const GMatrix3D* GetViewMatrix3D() const;                                                                                                                                                                                                                                                          // Returns a temporary pointer to the 3D view matrix set on the 3D movie clip.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:170: void                           SetViewMatrix3D(const GMatrix3D* a_mat);                                                                                                                                                                                                                                          // Sets the view matrix for a 3D movie clip.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:172: void                           SetFOV(double a_fov);                                                                                                                                                                                                                                                             // Sets the perspective Field of View angle in degrees.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:173: void                           SetPosition(double a_x, double a_y);                                                                                                                                                                                                                                              // Sets the coordinate position of the display object.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:174: void                           SetRotation(double a_degrees);                                                                                                                                                                                                                                                    // Sets the rotation of the display object.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxValue.h:205: GMatrix3D                         _viewMatrix3D;         // 60
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkaAnimationControl.h:29: virtual const std::int16_t* GetTransformTrackToBoneIndices() const;                                                                                                                                                     // 0B
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkaDefaultAnimationControl.h:36: const std::int16_t* GetTransformTrackToBoneIndices() const override;                                                                                                                                                     // 0B
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkLocalFrame.h:20: virtual void               GetTransform(hkTransform& a_transform) const = 0;  // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkLocalFrame.h:21: virtual void               SetTransform(const hkTransform& a_transform) = 0;  // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpCachingShapePhantom.h:42: void           SetPositionAndLinearCast(const hkVector4& a_position, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) override;      // 0F
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpCachingShapePhantom.h:43: void           SetTransformAndLinearCast(const hkTransform& a_transform, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) override;  // 10
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpFixedRigidMotion.h:21: virtual void GetPositionAndVelocities(hkpMotion* a_motionOut);  // 1C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpMotion.h:52: virtual void SetPosition(const hkVector4& a_position);                                                                                            // 0C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpMotion.h:53: virtual void SetRotation(const hkQuaternion& a_rotation);                                                                                         // 0D
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpMotion.h:54: virtual void SetPositionAndRotation(const hkVector4& a_position, const hkQuaternion& a_rotation);                                                 // 0E
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpMotion.h:55: virtual void SetTransform(const hkTransform& a_transform);                                                                                        // 0F
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpShapePhantom.h:29: virtual void SetPositionAndLinearCast(const hkVector4& a_position, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) = 0;      // 0F
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpShapePhantom.h:30: virtual void SetTransformAndLinearCast(const hkTransform& a_transform, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) = 0;  // 10
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpShapePhantom.h:34: void SetTransform(const hkTransform& transform);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpShapePhantom.h:35: void SetPosition(const hkVector4& position, float extraTolerance = 0.0f);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpSimpleShapePhantom.h:24: void           SetPositionAndLinearCast(const hkVector4& a_position, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) override;      // 0F
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpSimpleShapePhantom.h:25: void           SetTransformAndLinearCast(const hkTransform& a_transform, const hkpLinearCastInput& a_input, hkpCdPointCollector& a_castCollector, hkpCdPointCollector* a_startCollector) override;  // 10
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkSimpleLocalFrame.h:22: void               GetTransform(hkTransform& a_transform) const override;  // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkSimpleLocalFrame.h:23: void               SetTransform(const hkTransform& a_transform) override;  // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:30: void SetCameraHandle(RefHandle& a_handle) override;        // 09/0A - { return; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMovementState.h:25: virtual float DoGetRotationSpeed() = 0;                         // 06
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LoadStorageWrapper.h:17: std::size_t              GetPosition() const override;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:35: float         minFrustumHalfWidth;   // 3C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:36: float         minFrustumHalfHeight;  // 40
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:46: void SetDefaultStateMinFrustumDimensions(float a_width, float a_height);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MistMenu.h:71: float                           cameraFOV;                     /* 100 */                            \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MistMenu.h:110: bool              resetCameraTimer;        /* 1A5 */                                                     \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:5: #include "RE/N/NiFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:22: #define RUNTIME_DATA_CONTENT float worldToCam[4][4]; /* 0 */
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:31: float                   worldToCam[4][4];   /* 00 */                                     \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:32: NiFrustum*              viewFrustumBuffer;  /* 40 - UpdateProjection writes here */      \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:33: NiFrustum*              viewFrustumArray;   /* 48 - per-eye frustums for GetNearPlane */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:42: static_assert(offsetof(RUNTIME_DATA_VR, viewFrustumBuffer) == 0x40);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:43: static_assert(offsetof(RUNTIME_DATA_VR, viewFrustumArray) == 0x48);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:52: NiFrustum     viewFrustum;      /* 00 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:78: static bool BoundInFrustum(const NiBound& a_bound, RE::NiCamera* a_camera);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:79: bool        NodeInFrustum(NiAVObject* a_node);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:80: bool        PointInFrustum(const NiPoint3& a_point, float a_radius);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:86: // Called by CreateClone: copies worldToCam, viewFrustum, and world.translate onto a_target.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:97: return GetVRRuntimeData().viewFrustumArray->fNear;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCamera.h:100: return GetRuntimeData2().viewFrustum.fNear;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:3: #include "RE/N/NiFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:4: #include "RE/N/NiFrustumPlanes.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:69: void SetFrustum(const NiFrustum* a_frustum);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:78: NiFrustum       frustum;                    // 020
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:79: NiFrustumPlanes planes;                     // 03C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiCullingProcess.h:80: NiFrustumPlanes customCullPlanes;           // 0AC
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiFrustum.h:5: class NiFrustum
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiFrustum.h:17: static_assert(sizeof(NiFrustum) == 0x1C);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiFrustumPlanes.h:7: class NiFrustumPlanes
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiFrustumPlanes.h:42: static_assert(sizeof(NiFrustumPlanes) == 0x70);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:10: class NiMultiTargetTransformController : public NiInterpController
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:13: inline static constexpr auto RTTI = RTTI_NiMultiTargetTransformController;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:14: inline static constexpr auto Ni_RTTI = NiRTTI_NiMultiTargetTransformController;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:15: inline static constexpr auto VTABLE = VTABLE_NiMultiTargetTransformController;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:17: ~NiMultiTargetTransformController() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:50: static_assert(sizeof(NiMultiTargetTransformController) == 0x60);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiQuaternion.h:44: void           SetRotation(const NiMatrix3& a_mat);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:112: float    worldFOV;                 /* 13C, VR 158*/                                                                     \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:113: float    firstPersonFOV;           /* 140, VR 15c*/                                                                     \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:133: void SetCameraRoot(NiPointer<NiNode> a_root) override;  // 01
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:34: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCharacter.h:146: NiPointer<NiNode>          HmdNode;                         /* 570 - live-tracked HMD pose node; PlayerCharacter ctor writes eyeHeight to +0x74, and ApplyRoomscaleMovement reads its world position to drive TryMoveTo/SetPosition */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\R\RaceSexCamera.h:16: void SetCameraRoot(NiPointer<NiNode> a_root) override;  // 01
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SaveStorageWrapper.h:17: std::size_t              GetPosition() const override;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SetPositionFunctor.h:16: class SetPositionFunctor : public DelayFunctor
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SetPositionFunctor.h:19: inline static constexpr auto RTTI = RTTI_SkyrimScript____SetPositionFunctor;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SetPositionFunctor.h:20: inline static constexpr auto VTABLE = VTABLE_SkyrimScript____SetPositionFunctor;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SetPositionFunctor.h:22: ~SetPositionFunctor() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SetPositionFunctor.h:36: static_assert(sizeof(SetPositionFunctor) == 0x28);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\ShadowSceneNode.h:11: class BSCompoundFrustum;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\ShadowSceneNode.h:139: BSCompoundFrustum* BuildSharedCompoundFrustum(BSCullingProcess* a_cullingProcess, BSPortal* a_portal);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SkyrimScriptStore.h:25: std::size_t              GetPosition() const override;                                                   // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:81: [[nodiscard]] CAMERASTATE_RUNTIME_DATA& GetCameraStateRuntimeData() noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:86: [[nodiscard]] inline const CAMERASTATE_RUNTIME_DATA& GetCameraStateRuntimeData() const noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:177: GetRuntimeData().cameraDataCacheA[i].GetCameraStateRuntimeData().useJitter == a_useJitter)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:205: void SetCameraData(const NiCamera* a_camera, std::uint32_t a_flags)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:207: using func_t = decltype(&State::SetCameraData);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h:20: virtual void SetCameraRoot(NiPointer<NiNode> a_root);  // 01 - { if (cameraRoot != a_root) cameraRoot = a_root; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:36: virtual void GetRotation(NiQuaternion& a_rotation);                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESGrass.h:86: [[nodiscard]] virtual float             GetPositionRange() const;                                   // 5F - { return data.positionRange; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESGrass.h:87: virtual bool                            SetPositionRange(float a_positionRange);                    // 60 - { if (a_positionRange < 0.0 || a_positionRange > 512.0) return false; data.positionRange = a_positionRange; return true; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:419: [[nodiscard]] constexpr NiPoint3                GetPosition() const noexcept { return data.location; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:420: [[nodiscard]] constexpr float                   GetPositionX() const noexcept { return data.location.x; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:421: [[nodiscard]] constexpr float                   GetPositionY() const noexcept { return data.location.y; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:422: [[nodiscard]] constexpr float                   GetPositionZ() const noexcept { return data.location.z; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:423: [[nodiscard]] NiMatrix3*                        GetRotationMatrix(NiMatrix3* a_out) const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:428: void                                            GetTransform(NiTransform& a_transform) const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:483: void                                            SetPosition(float a_x, float a_y, float a_z);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESObjectREFR.h:484: void                                            SetPosition(const NiPoint3& a_pos);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:37: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:48: virtual void SetCameraHandle(RefHandle& a_handle);        // 09/0A - { return; }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:30: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI3DSceneManager.h:8: #include "RE/N/NiFrustum.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI3DSceneManager.h:46: void SetCameraFOV(float a_fov);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI3DSceneManager.h:47: void SetCameraRotate(const NiMatrix3& a_rotate);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI3DSceneManager.h:48: void SetCameraPosition(const NiPoint3& a_pos);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI3DSceneManager.h:68: NiFrustum                                  viewFrustum;         // F8
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UIRenderManager.h:15: class NiFrustum;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UIRenderManager.h:56: NiFrustum                      viewFrustum;      // F8
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:28: void GetRotation(NiQuaternion& a_rotation) override;                 // 04/05
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\W\WorldSpaceMenu.h:66: virtual void        SetTransform() = 0;       // 0D - purecall, set rotation,translation, etc. called in PostCreate()
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\W\WSActivateRollover.h:21: virtual void               SetTransform() override;                        // 0D
+
+============================================================
+CAMERA STATE DEFINITIONS
+============================================================
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:451: constexpr REL::VariantID RTTI_TESCameraState(684972, 392709, 0x1edd398);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:1989: constexpr REL::VariantID RTTI_ThirdPersonState(686391, 394200, 0x1efcee0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:1990: constexpr REL::VariantID RTTI_DragonCameraState(686392, 394201, 0x1efcf08);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4404: constexpr REL::VariantID RTTI_HorseCameraState(688777, 396629, 0x1f45a90);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4405: constexpr REL::VariantID RTTI_FirstPersonState(688778, 396630, 0x1f45ab8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4412: constexpr REL::VariantID RTTI_FreeCameraState(688786, 396638, 0x1f45cd0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4414: constexpr REL::VariantID RTTI_FurnitureCameraState(688788, 396640, 0x1f45d20);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4416: constexpr REL::VariantID RTTI_BleedoutCameraState(688790, 396642, 0x1f45d88);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4418: constexpr REL::VariantID RTTI_TweenMenuCameraState(688791, 396643, 0x1f45de0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4419: constexpr REL::VariantID RTTI_VATSCameraState(688792, 396644, 0x1f45e10);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4609: constexpr REL::VariantID RTTI_MapCameraStates__Transition(688980, 396835, 0x0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4610: constexpr REL::VariantID RTTI_MapCameraStates__Exit(688979, 396834, 0x0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4613: constexpr REL::VariantID RTTI_MapCameraStates__World(688985, 396840, 0x0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:8058: constexpr REL::VariantOffset RTTI_VrCameraState(0, 0, 0x1f45db8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:414: constexpr std::array<REL::VariantID, 1>  VTABLE_TESCameraState{ REL::VariantID(232861, 188657, 0x15c0320) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:1780: constexpr std::array<REL::VariantID, 2>  VTABLE_ThirdPersonState{ REL::VariantID(256647, 205236, 0x16a57a0), REL::VariantID(256648, 205238, 0x16a5830) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:1781: constexpr std::array<REL::VariantID, 2>  VTABLE_DragonCameraState{ REL::VariantID(256649, 205240, 0x16a5870), REL::VariantID(256650, 205242, 0x16a5900) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3983: constexpr std::array<REL::VariantID, 2>  VTABLE_HorseCameraState{ REL::VariantID(267749, 214837, 0x172c5b8), REL::VariantID(267750, 214839, 0x172c648) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3984: constexpr std::array<REL::VariantID, 2>  VTABLE_FirstPersonState{ REL::VariantID(267810, 214855, 0x172ceb0), REL::VariantID(267811, 214857, 0x172cf08) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3987: constexpr std::array<REL::VariantID, 2>  VTABLE_FreeCameraState{ REL::VariantID(267814, 214863, 0x172cfc0), REL::VariantID(267815, 214865, 0x172d018) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3989: constexpr std::array<REL::VariantID, 1>  VTABLE_FurnitureCameraState{ REL::VariantID(267817, 214869, 0x172d0b0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3991: constexpr std::array<REL::VariantID, 2>  VTABLE_BleedoutCameraState{ REL::VariantID(267819, 214873, 0x172d160), REL::VariantID(267820, 214875, 0x172d1f0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3993: constexpr std::array<REL::VariantID, 1>  VTABLE_TweenMenuCameraState{ REL::VariantID(267922, 214907, 0x172e118) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3994: constexpr std::array<REL::VariantID, 1>  VTABLE_VATSCameraState{ REL::VariantID(267929, 214909, 0x172e238) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4164: constexpr std::array<REL::VariantID, 1>  VTABLE_MapCameraStates__Transition{ REL::VariantID(270701, 216443, 0x0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4165: constexpr std::array<REL::VariantID, 1>  VTABLE_MapCameraStates__Exit{ REL::VariantID(270702, 216445, 0x0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4167: constexpr std::array<REL::VariantID, 1>  VTABLE_MapCameraStates__World{ REL::VariantID(270725, 216457, 0x0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:7516: constexpr std::array<REL::VariantOffset, 1> VTABLE_VrCameraState{ REL::VariantOffset(0, 0, 0x172d230) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:500: #include "RE/B/BleedoutCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:734: #include "RE/D/DragonCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:930: #include "RE/F/FirstPersonState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:936: #include "RE/F/FreeCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:940: #include "RE/F/FurnitureCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1129: #include "RE/H/HorseCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1780: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1920: #include "RE/T/ThirdPersonState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1930: #include "RE/T/TweenMenuCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1949: #include "RE/V/VATSCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AutoVanityState.h:3: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AutoVanityState.h:9: class AutoVanityState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AutoVanityState.h:17: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\AutoVanityState.h:27: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:6: #include "RE/T/ThirdPersonState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:14: class BleedoutCameraState : public ThirdPersonState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:17: inline static constexpr auto RTTI = RTTI_BleedoutCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:18: inline static constexpr auto VTABLE = VTABLE_BleedoutCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:20: ~BleedoutCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:22: // override (ThirdPersonState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:32: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BleedoutCameraState.h:47: STATIC_ASSERT_SIZE(BleedoutCameraState, 0x138, 0x138, 0x150);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOpenVRControllerDevice.h:112: // typed currentState via GetRuntimeData() so it resolves correctly in every build: the
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOpenVRControllerDevice.h:117: const auto& axis = GetRuntimeData().currentState.rAxis[0];
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSOpenVRControllerDevice.h:131: vr::VRControllerState_t currentState;      /* 0C0 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSWin32GamepadDevice.h:82: return stl::unrestricted_cast<ButtonState>(GetRuntimeData().currentState.gamepad.buttons & REX::W32::XINPUT_GAMEPAD_BUTTON_MASK);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSWin32GamepadDevice.h:95: REX::W32::XINPUT_STATE currentState;  /* 100 / 108 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:3: #include "RE/T/ThirdPersonState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:9: class DragonCameraState : public ThirdPersonState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:12: inline static constexpr auto RTTI = RTTI_DragonCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:13: inline static constexpr auto VTABLE = VTABLE_DragonCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:15: ~DragonCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:17: // override (ThirdPersonState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:27: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\D\DragonCameraState.h:59: static_assert(sizeof(DragonCameraState) == 0x110);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:5: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:13: class FirstPersonState :
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:14: public TESCameraState,     // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:18: inline static constexpr auto RTTI = RTTI_FirstPersonState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:19: inline static constexpr auto VTABLE = VTABLE_FirstPersonState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:21: ~FirstPersonState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:23: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:33: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FirstPersonState.h:63: STATIC_ASSERT_SIZE(FirstPersonState, 0x90, 0xA8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:6: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:12: class FreeCameraState :
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:13: public TESCameraState,     // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:17: inline static constexpr auto RTTI = RTTI_FreeCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:18: inline static constexpr auto VTABLE = VTABLE_FreeCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:20: ~FreeCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:22: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:25: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:43: static_assert(sizeof(FreeCameraState) == 0x50);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:45: static_assert(sizeof(FreeCameraState) == 0x48);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FreeCameraState.h:49: static_assert(sizeof(FreeCameraState) == 0x50);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:3: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:9: class FurnitureCameraState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:12: inline static constexpr auto RTTI = RTTI_FurnitureCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:13: inline static constexpr auto VTABLE = VTABLE_FurnitureCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:15: ~FurnitureCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:17: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:27: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FurnitureCameraState.h:41: static_assert(sizeof(FurnitureCameraState) == 0x40);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxTask.h:35: currentState(TaskState::kIdle)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxTask.h:59: return currentState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxTask.h:64: volatile TaskState currentState;  // 14
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkbStateMachine.h:105: std::int32_t                                               currentStateID;                           // 080
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkbStateMachine.h:127: std::uint16_t                                              currentStateIndexAndEntered;              // 102
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\hkpCharacterContext.h:57: hkpCharacterStateType                      currentState;           // 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:3: #include "RE/T/ThirdPersonState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:9: class HorseCameraState : public ThirdPersonState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:12: inline static constexpr auto RTTI = RTTI_HorseCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:13: inline static constexpr auto VTABLE = VTABLE_HorseCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:15: ~HorseCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:17: // override (ThirdPersonState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HorseCameraState.h:43: STATIC_ASSERT_SIZE(HorseCameraState, 0xF8, 0x110);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:7: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:19: class DefaultState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LocalMapCamera.h:29: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:8: namespace MapCameraStates
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:10: class Exit : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:13: inline static constexpr auto RTTI = RTTI_MapCameraStates__Exit;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:14: inline static constexpr auto VTABLE = VTABLE_MapCameraStates__Exit;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:17: class Transition : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:20: inline static constexpr auto RTTI = RTTI_MapCameraStates__Transition;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:21: inline static constexpr auto VTABLE = VTABLE_MapCameraStates__Transition;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:39: class World : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:42: inline static constexpr auto RTTI = RTTI_MapCameraStates__World;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:43: inline static constexpr auto VTABLE = VTABLE_MapCameraStates__World;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:94: BSTSmartPointer<MapCameraStates::World>      unk68[2];    // 68
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:95: BSTSmartPointer<MapCameraStates::Exit>       unk78;       // 78
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapCamera.h:96: BSTSmartPointer<MapCameraStates::Transition> unk80;       // 80
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\O\Object.h:44: BSFixedString                   currentState;              // 10
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:17: class TESCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:19: struct CameraStates
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:21: enum CameraState : std::uint32_t
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:47: using CameraState = CameraStates::CameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:69: BSTSmallArray<TESCameraState*, CameraStates::kTotal> tempReturnStates;                   /* 040, VR 040*/ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:70: BSTSmartPointer<TESCameraState>                      cameraStates[CameraStates::kTotal]; /* 0B8, VR 0C0*/ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:79: static_assert(offsetof(RUNTIME_DATA, cameraStates) == 0x78);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:87: BSTSmallArray<TESCameraState*, CameraStates::kVRTotal> tempReturnStates;                     /* 040, VR 040*/                           \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:88: BSTSmartPointer<TESCameraState>                        cameraStates[CameraStates::kVRTotal]; /* 0B8, VR 0C0*/                           \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:100: static_assert(offsetof(VR_RUNTIME_DATA, cameraStates) == 0x80);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:116: /*                cf. ThirdPersonState::collisionPos's cache+valid-flag pattern */   \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:142: bool                          IsInFreeCameraMode() const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:144: void                          PushCameraState(CameraState a_state);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:145: void                          ToggleFreeCameraMode(bool a_freezeTime);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:156: // cameraStates shifts offset per runtime AND VR's enum inserts kVR
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:158: // and VR slot for the same state, e.g. IsCurrentState(kThirdPerson, kVRThirdPerson).
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:159: [[nodiscard]] inline bool IsCurrentState(CameraState a_seState, CameraState a_vrState) const noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:162: return currentState == GetVRRuntimeData()->cameraStates[a_vrState];
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:164: return currentState == GetRuntimeData().cameraStates[a_seState];
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:178: // VR requires a_cameraState with kVR enums > kAnimated
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:179: bool QCameraEquals(CameraState a_cameraState) const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:8: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:16: class PlayerCameraTransitionState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:24: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:33: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:39: TESCameraState* transitionFrom;  // 28
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCameraTransitionState.h:40: TESCameraState* transitionTo;    // 30
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:55: struct CAMERASTATE_RUNTIME_DATA
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:58: #	define CAMERASTATE_RUNTIME_DATA_CONTENT                                                               \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:64: #	define CAMERASTATE_RUNTIME_DATA_CONTENT                                                                         \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:70: #	define CAMERASTATE_RUNTIME_DATA_CONTENT
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:73: CAMERASTATE_RUNTIME_DATA_CONTENT;  // 08
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:78: class CameraStateData
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:81: [[nodiscard]] CAMERASTATE_RUNTIME_DATA& GetCameraStateRuntimeData() noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:83: return REL::RelocateMember<CAMERASTATE_RUNTIME_DATA>(this, 0x8, 0x8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:86: [[nodiscard]] inline const CAMERASTATE_RUNTIME_DATA& GetCameraStateRuntimeData() const noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:88: return REL::RelocateMember<CAMERASTATE_RUNTIME_DATA>(this, 0x8, 0x8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:93: CAMERASTATE_RUNTIME_DATA_CONTENT;  // 08
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:97: static_assert(sizeof(CameraStateData) == 0x290);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:99: static_assert(sizeof(CameraStateData) == 0x68);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:101: static_assert(sizeof(CameraStateData) == 0x8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:121: BSTArray<CameraStateData>  cameraDataCacheA;                     /* SE 0a0, AE,VR 0a8 */                               \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:145: BSTArray<CameraStateData>  cameraDataCacheA;                     /* SE 0a0, AE,VR 0a8 */                               \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:173: CameraStateData* FindCameraDataCache(const NiCamera* a_camera, bool a_useJitter)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:177: GetRuntimeData().cameraDataCacheA[i].GetCameraStateRuntimeData().useJitter == a_useJitter)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\State.h:184: // The exclusive-VR RUNTIME_DATA includes firstCameraStateIndex at State + 0x58.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h:10: class TESCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h:23: void SetState(TESCameraState* a_state);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCamera.h:30: BSTSmartPointer<TESCameraState> currentState;      // 28
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:17: class TESCameraState : public BSIntrusiveRefCounted
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:20: inline static constexpr auto RTTI = RTTI_TESCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:21: inline static constexpr auto VTABLE = VTABLE_TESCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:23: virtual ~TESCameraState();  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:35: virtual void Update(BSTSmartPointer<TESCameraState>& a_nextState);  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:45: CameraState   id;      // 18
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCameraState.h:48: static_assert(sizeof(TESCameraState) == 0x20);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:8: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:16: class ThirdPersonState :
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:17: public TESCameraState,     // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:21: inline static constexpr auto RTTI = RTTI_ThirdPersonState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:22: inline static constexpr auto VTABLE = VTABLE_ThirdPersonState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:24: ~ThirdPersonState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:26: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:36: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\ThirdPersonState.h:90: STATIC_ASSERT_SIZE(ThirdPersonState, 0xE8, 0x100);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:5: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:11: class TweenMenuCameraState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:14: inline static constexpr auto RTTI = RTTI_TweenMenuCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:15: inline static constexpr auto VTABLE = VTABLE_TweenMenuCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:17: ~TweenMenuCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:19: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:29: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenuCameraState.h:44: static_assert(sizeof(TweenMenuCameraState) == 0x50);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:3: #include "RE/T/TESCameraState.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:9: class VATSCameraState : public TESCameraState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:12: inline static constexpr auto RTTI = RTTI_VATSCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:13: inline static constexpr auto VTABLE = VTABLE_VATSCameraState;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:15: ~VATSCameraState() override;  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:17: // override (TESCameraState)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:27: void Update(BSTSmartPointer<TESCameraState>& a_nextState) override;  // 03/04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VATSCameraState.h:38: static_assert(sizeof(VATSCameraState) == 0x38);
+
+============================================================
+SIMULATION FREEZE AND TIME CONTROL
+============================================================
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:2465: constexpr REL::VariantID RTTI_ActorMovementMessageMap_16___MessageHandlerWrapper_MovementMessageFreezeDirection_(686841, 394689, 0x1f066c0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:3834: constexpr REL::VariantID RTTI_CombatBehaviorTreeNodeObjectBase_CombatBehaviorPause_(688207, 396059, 0x1f323c0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:3835: constexpr REL::VariantID RTTI_CombatBehaviorTreeNodeObject_CombatBehaviorPause_(688206, 396058, 0x1f32370);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:4708: constexpr REL::VariantID RTTI_BSScript__IFreezeQuery(689082, 396937, 0x1f4b9a0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6287: constexpr REL::VariantID RTTI__IOManager__DoOnPreRunTask_BSTaskThread_______2___Pauser(690659, 398514, 0x1f64f10);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6847: constexpr REL::VariantID RTTI_AutoRegisterPathing_MovementMessageFreezeDirection_BSTSmartPointerPathingFactoryManager_MovementMessage_64__(691220, 399074, 0x1f6ee40);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6848: constexpr REL::VariantID RTTI_AutoRegisterCreator_MovementMessageFreezeDirection_BSTSmartPointerPathingFactoryManager_MovementMessage_64__(691221, 399075, 0x1f6eed0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6849: constexpr REL::VariantID RTTI_AutoRegisterFactory_BSTDerivedCreator_MovementMessageFreezeDirection_MovementMessage__BSTSmartPointerPathingFactoryManager_MovementMessage_64__(691222, 399076, 0x1f6ef60);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6850: constexpr REL::VariantID RTTI_BSTDerivedCreator_MovementMessageFreezeDirection_MovementMessage_(691223, 399077, 0x1f6f020);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_RTTI.h:6851: constexpr REL::VariantID RTTI_MovementMessageFreezeDirection(691219, 399078, 0x1f6ee08);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:2175: constexpr std::array<REL::VariantID, 1>  VTABLE_ActorMovementMessageMap_16___MessageHandlerWrapper_MovementMessageFreezeDirection_{ REL::VariantID(260661, 207625, 0x16d01a8) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3465: constexpr std::array<REL::VariantID, 1>  VTABLE_CombatBehaviorTreeNodeObjectBase_CombatBehaviorPause_{ REL::VariantID(550044, 212480, 0x1717220) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:3466: constexpr std::array<REL::VariantID, 1>  VTABLE_CombatBehaviorTreeNodeObject_CombatBehaviorPause_{ REL::VariantID(265925, 212491, 0x1717278) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:4247: constexpr std::array<REL::VariantID, 1>  VTABLE_BSScript__IFreezeQuery{ REL::VariantID(271950, 216929, 0x1755c18) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:5773: constexpr std::array<REL::VariantID, 1>  VTABLE__IOManager__DoOnPreRunTask_BSTaskThread_______2___Pauser{ REL::VariantID(287675, 238137, 0x180fea8) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:6292: constexpr std::array<REL::VariantID, 1>  VTABLE_AutoRegisterPathing_MovementMessageFreezeDirection_BSTSmartPointerPathingFactoryManager_MovementMessage_64__{ REL::VariantID(295092, 246206, 0x18ac330) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:6293: constexpr std::array<REL::VariantID, 1>  VTABLE_BSTDerivedCreator_MovementMessageFreezeDirection_MovementMessage_{ REL::VariantID(563120, 246208, 0x18ac2d0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:6294: constexpr std::array<REL::VariantID, 1>  VTABLE_AutoRegisterFactory_BSTDerivedCreator_MovementMessageFreezeDirection_MovementMessage__BSTSmartPointerPathingFactoryManager_MovementMessage_64__{ REL::VariantID(295091, 246212, 0x18ac2f0) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:6295: constexpr std::array<REL::VariantID, 1>  VTABLE_AutoRegisterCreator_MovementMessageFreezeDirection_BSTSmartPointerPathingFactoryManager_MovementMessage_64__{ REL::VariantID(563125, 246214, 0x18ac310) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Offsets_VTABLE.h:6296: constexpr std::array<REL::VariantID, 1>  VTABLE_MovementMessageFreezeDirection{ REL::VariantID(295090, 246218, 0x18ac298) };
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:607: #include "RE/C/CombatBehaviorPause.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\Skyrim.h:1321: #include "RE/I/IFreezeQuery.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\A\Actor.h:196: kVoicePausedByScript = 1 << 20,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BarterMenu.h:17: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSAcousticSpace.h:36: // outright if the game is paused), transitions any active reverb, and clears the
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:152: kPauseDuringMenuCategoryFade = 139,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:153: kPauseDuringMenuCategoryImmediate = 140,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:154: kPauseDuringLoadingMenuCategory = 141,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:727: kPauseDuringMenuCategoryFade = 139,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:728: kPauseDuringMenuCategoryImmediate = 140,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDefaultObjectManager.h:729: kPauseDuringLoadingMenuCategory = 141,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSDynamicPersistenceManager.h:38: volatile std::int32_t                            pauseCount;     // 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSEncounterZone.h:36: std::uint32_t resetTime;   // 08
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMoviePlayer.h:25: void          PauseMusic() override;             // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMoviePlayer.h:26: void          UnPauseMusic() override;           // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicPaletteTrack.h:19: void      DoPause() override;                            // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicPaletteTrack.h:33: std::uint64_t            pauseTime;          // 88
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicSilenceTrack.h:18: void      DoPause() override;                            // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicSilenceTrack.h:28: std::uint64_t pauseTime;  // 30
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicSingleTrack.h:29: void      DoPause() override;                                     // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicTrackFormWrapper.h:39: void         DoPause() override;                                     // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSMusicType.h:40: void DoPause() override;                                        // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSScene.h:50: kDeathPause = 1 << 0,  // unused
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSScene.h:52: kCombatPause = 1 << 2,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSScene.h:54: kDialoguePause = 1 << 4,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BGSScene.h:56: kOBS_COMPause = 1 << 6,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BookMenu.h:27: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kRequiresUpdate | kTopmostRenderedMenu | kRendersOffscreenTargets
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSAtomic.h:101: void Lock(std::uint32_t a_pauseAttempts = 0);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSFaceGenAnimationData.h:97: float                      eyesOffsetTimer;           // 208
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSGameSound.h:26: IsPaused = 1 << 6,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSGameSound.h:66: virtual void          PauseImpl() = 0;                                                                                                                        // 16
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSGameSound.h:81: [[nodiscard]] constexpr bool                    IsPaused() const noexcept { return flags.all(Flags::IsPaused); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSIMusicTrack.h:22: kPaused = 2,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSIMusicTrack.h:32: virtual void                       DoPause() = 0;                                     // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSIMusicType.h:32: kPaused = 2,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSIMusicType.h:40: virtual void DoPause() = 0;                                       // 02
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSKeyboardDevice.h:114: kPause = 0xC5,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMusicEvent.h:15: kPause,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSMusicEvent.h:16: kUnpause
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundHandle.h:22: kPaused = 3
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundHandle.h:48: bool               Pause();
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundMessage.h:17: Pause = 5,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSSoundMessage.h:18: UnPause = 6,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:14: static float QGlobalTimeMultiplier()
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:20: static float QGlobalTimeMultiplierTarget()
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:26: void SetGlobalTimeMultiplier(float a_multiplier, bool a_arg2)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:28: using func_t = decltype(&BSTimer::SetGlobalTimeMultiplier);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:34: // applying smoothing/fixed-timestep clamping. No-ops while pauseCount != 0.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:52: std::uint32_t pausedSmoothedRunTimeOffset;    // 2C: Pause() scratch restoring smoothedRunTimeMS on Unpause()
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:53: std::uint32_t pausedRunTimeOffset;            // 30: Pause() scratch restoring runTimeMSBaseline on Unpause()
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:54: std::uint32_t pauseCount;                     // 34: nested Pause()/Unpause() reference count, not a bool
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSTimer.h:57: bool          useGlobalTimeMultiplierTarget;  // 3A: refreshed every frame from ini bChangeTimeMultSlowly:General
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\B\BSXAudio2GameSound.h:43: void          PauseImpl() override;                                                                                                                        // 16
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorPause.h:8: class CombatBehaviorPause : public CombatBehaviorAction
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorPause.h:11: CombatBehaviorPause() = default;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorPause.h:15: static_assert(sizeof(CombatBehaviorPause) == 0x4);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorThread.h:32: kPaused = 1 << 0,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorThread.h:76: void          Pause();
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CombatBehaviorThread.h:82: void          Unpause();
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\Console.h:15: // flags = kPausesGame | kAlwaysOpen | kUsesCursor | kAllowSaving
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\ConsoleNativeUIMenu.h:9: // flags = kPausesGame
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\ContainerMenu.h:17: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CraftingMenu.h:14: // flags = kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kDontHideCursorWhenTopmost
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CreationClubMenu.h:15: // flags = kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kDontHideCursorWhenTopmost
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\C\CreditsMenu.h:9: // flags = kPausesGame
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\E\ExtraSayToTopicInfo.h:27: bool               voicePaused;          // 18
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FaderData.h:26: bool          pausesGame;    // 27
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\F\FavoritesMenu.h:15: // flags = kPausesGame | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxKey.h:93: kPause,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovie.h:48: virtual void                        SetPlayState(PlayState a_state);                                                                                                                                                     // 06 - pure - Changes playback state of the movie, allowing animation to be paused and resumed.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieRoot.h:27: kPaused = 1 << 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieRoot.h:38: void                        SetPlayState(PlayState a_state) override;                                                                                                                                                     // 06 - Changes playback state of the movie, allowing animation to be paused and resumed.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieRoot.h:72: void                        SetPause(bool a_pause) override;                                                                                                                                                              // 28
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieRoot.h:73: bool                        IsPaused() const override;                                                                                                                                                                    // 29
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieView.h:85: virtual void                                      SetPause(bool a_pause);                                                                                             // 28 - pure
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GFxMovieView.h:86: [[nodiscard]] virtual bool                        IsPaused() const;                                                                                                   // 29 - pure
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\G\GiftMenu.h:19: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\H\HighProcessData.h:224: float                                                 headTrackTargetOffsetTimer;                // 174
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IFreezeQuery.h:7: class IFreezeQuery
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IFreezeQuery.h:10: inline static constexpr auto RTTI = RTTI_BSScript__IFreezeQuery;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IFreezeQuery.h:11: inline static constexpr auto VTABLE = VTABLE_BSScript__IFreezeQuery;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IFreezeQuery.h:13: virtual ~IFreezeQuery();  // 00
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IFreezeQuery.h:18: static_assert(sizeof(IFreezeQuery) == 0x8);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:19: kPausesGame = 1 << 0,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:24: kFreezeFrameBackground = 1 << 5,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:26: kDisablePauseMenu = 1 << 7,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:39: kAdvancesUnderPauseMenu = 1 << 20,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:40: kRendersUnderPauseMenu = 1 << 21,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:43: kFreezeFramePause = 1 << 24,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:44: kSkipRenderDuringFreezeFrameScreenshot = 1 << 25,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:89: [[nodiscard]] constexpr bool AdvancesUnderPauseMenu() const noexcept
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:91: return menuFlags.all(Flag::kAdvancesUnderPauseMenu);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:99: [[nodiscard]] constexpr bool DisablePauseMenu() const noexcept { return menuFlags.all(Flag::kDisablePauseMenu); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:101: [[nodiscard]] constexpr bool FreezeFrameBackground() const noexcept { return menuFlags.all(Flag::kFreezeFrameBackground); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:102: [[nodiscard]] constexpr bool FreezeFramePause() const noexcept { return menuFlags.all(Flag::kFreezeFramePause); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:109: [[nodiscard]] constexpr bool PausesGame() const noexcept { return menuFlags.all(Flag::kPausesGame); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:111: [[nodiscard]] constexpr bool RendersUnderPauseMenu() const noexcept { return menuFlags.all(Flag::kRendersUnderPauseMenu); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\IMenu.h:113: [[nodiscard]] constexpr bool SkipRenderDuringFreezeFrameScreenshot() const noexcept { return menuFlags.all(Flag::kSkipRenderDuringFreezeFrameScreenshot); }
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\I\InventoryMenu.h:17: // flags = kPausesGame | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\J\JournalMenu.h:16: // flags = kPausesGame | kUsesMenuContext | kFreezeFrameBackground | kRequiresUpdate | kTopmostRenderedMenu | kUpdateUsesCursor | kAllowSaving
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\J\JournalMenu.h:17: // kDisablePauseMenu if game load prevented
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LevelUpMenu.h:10: // flags = kPausesGame | kModal | kDisablePauseMenu
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LoadingMenu.h:14: // flags = kPausesGame | kAlwaysOpen | kAllowSaving | kApplicationMenu
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\L\LockpickingMenu.h:21: // flags = kPausesGame | kDisablePauseMenu | kRequiresUpdate
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MagicMenu.h:14: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kUpdateUsesCursor | kInventoryItemMenu | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\Main.h:93: bool freezeTime;      /* 06 */ \
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\Main.h:94: bool freezeNextFrame; /* 07 */
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MainMenu.h:16: // flags = kPausesGame | kDisablePauseMenu | kRequiresUpdate | kUpdateUsesCursor | kApplicationMenu
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MapMenu.h:27: // flags = kPausesGame | kUsesCursor | kRendersOffscreenTargets | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MessageBoxMenu.h:16: // flags = kPausesGame | kAlwaysOpen | kUsesCursor | kModal
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MistMenu.h:23: // flags = kDisablePauseMenu | kAllowSaving | kDontHideCursorWhenTopmost
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\ModManagerMenu.h:11: // flags = kPausesGame | kUsesMenuContext | kModal | kDisablePauseMenu | kRequiresUpdate | kTopmostRenderedMenu | kUpdateUsesCursor
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MoviePlayer.h:20: virtual void          PauseMusic() = 0;             // 03
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MoviePlayer.h:21: virtual void          UnPauseMusic() = 0;           // 04
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\M\MoviePlayer.h:36: Movie*        pausedMovie;                    // 20
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NativeLatentFunction.h:62: kStarted,  // Latent function started, script will pause until latent function finishes
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiAnimationKey.h:37: void                          SetTime(float a_time);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiInterpController.h:34: virtual void                               ResetTimeExtrema();                                                                                                                                                                                // 35
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\N\NiMultiTargetTransformController.h:36: void                 ResetTimeExtrema() override;                                                                                                                                                                            // 35
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCamera.h:145: void                          ToggleFreeCameraMode(bool a_freezeTime);
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\P\PlayerCharacter.h:398: bool hasQueuedEquipAnim: 1;             // 0:5 - Set true in `OnItemEquipped` if a_playAnim && isPaused, false once out of menu
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\R\RaceSexMenu.h:13: // flags = kPausesGame | kUsesMenuContext | kRequiresUpdate | kTopmostRenderedMenu | kUpdateUsesCursor
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SkyrimVM.h:14: #include "RE/I/IFreezeQuery.h"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SkyrimVM.h:92: public BSScript::IFreezeQuery,                         // 0000
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SkyrimVM.h:295: // (see BSScript::IFreezeQuery) or a timeout.
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SkyrimVM.h:296: void Freeze();
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\SleepWaitMenu.h:10: // flags = kPausesGame | kRequiresUpdate | kAllowSaving | kApplicationMenu
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\Stack.h:40: enum class FreezeState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\Stack.h:78: REX::EnumSet<FreezeState, std::uint32_t> freezeState;    // 6C
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\S\StatsMenu.h:24: // flags = kPausesGame | kUsesMenuContext | kDisablePauseMenu | kRequiresUpdate | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCondition.h:495: kSetGlobalTimeMultiplier = 389,
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TESCondition.h:496: kSGTM = static_cast<std::underlying_type_t<FunctionID>>(kSetGlobalTimeMultiplier),
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TrainingMenu.h:14: // flags = kPausesGame | kUsesMenuContext | kUpdateUsesCursor
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TutorialMenu.h:11: // flags = kPausesGame | kModal | kUpdateUsesCursor
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\T\TweenMenu.h:15: // flags = kPausesGame | kUpdateUsesCursor | kAllowSaving | kDontHideCursorWhenTopmost | kCustomRendering
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI.h:84: bool GameIsPaused();
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI.h:94: bool               IsPauseMenuDisabled() const;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI.h:131: std::uint32_t                          numPausesGame;                 // 160 (= 0) += 1 if (imenu->flags & 0x00001)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UI.h:133: std::uint32_t                          numDisablePauseMenu;           // 168 (= 0) += 1 if (imenu->flags & 0x00080)
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\U\UserEvents.h:95: BSFixedString pause;              // 060 - "Pause"
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VirtualMachine.h:25: class IFreezeQuery;
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VirtualMachine.h:61: enum class FreezeState
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VirtualMachine.h:182: IFreezeQuery*                                               freezeQuery;                 // 00A0
+C:\CodePackages\PrintscreenV5\build\_deps\commonlibsse-src\include\RE\V\VirtualMachine.h:218: REX::EnumSet<FreezeState, std::uint32_t>                    freezeState;                 // 939C
+
+============================================================
+PROJECT COMMONLIB CONFIGURATION
+============================================================
+5: # CommonLibSSE-NG 6.4.0
+8: # stops at CommonLibSSE-NG 3.7.0.
+13: set(BUILD_TESTS OFF CACHE BOOL "Disable CommonLibSSE unit tests" FORCE)
+19: include(FetchContent)
+20: FetchContent_Declare(
+21: CommonLibSSE
+22: GIT_REPOSITORY https://github.com/alandtse/CommonLibSSE-NG.git
+23: GIT_TAG e7863a71523a2896c92ea9d3105c0d121dcdba0d
+27: FetchContent_MakeAvailable(CommonLibSSE)

@@ -23,6 +23,9 @@
 .PARAMETER Ref
     Git ref that the DLL was built from, recorded in SOURCE.txt. Defaults to HEAD.
 
+.PARAMETER AllowStale
+    Package even if a compiled .pex is older than its .psc (warns instead of failing).
+
 .EXAMPLE
     .\tools\Package-Mod.ps1
     .\tools\Package-Mod.ps1 -Dll C:\path\to\Printscreen.dll -Ref v5.0.0
@@ -31,7 +34,8 @@
 param(
     [string]$Dll,
     [string]$OutDir,
-    [string]$Ref = "HEAD"
+    [string]$Ref = "HEAD",
+    [switch]$AllowStale
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,6 +67,15 @@ foreach ($psc in $PscFiles) {
 }
 if ($MissingPex.Count -gt 0) {
     throw "Compiled .pex missing for: $($MissingPex -join ', ').  Compile the Papyrus scripts into '$CompiledDir' first (see BUILD.md)."
+}
+$StalePex = @()
+foreach ($psc in $PscFiles) {
+    $pex = Get-Item (Join-Path $CompiledDir ($psc.BaseName + ".pex"))
+    if ($pex.LastWriteTime -lt $psc.LastWriteTime) { $StalePex += $psc.BaseName }
+}
+if ($StalePex.Count -gt 0) {
+    $msg = "Compiled .pex is older than its .psc for: $($StalePex -join ', ').  Run .\tools\Compile-Papyrus.ps1 first."
+    if ($AllowStale) { Write-Warning $msg } else { throw "$msg  (Pass -AllowStale to package anyway.)" }
 }
 
 $LicenseFiles = @("LICENSE", "LICENSE-CommonLibSSE-NG-EXCEPTIONS.md", "LICENSES.md")

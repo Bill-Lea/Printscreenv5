@@ -20,7 +20,7 @@ include(FetchContent)
 FetchContent_Declare(
   CommonLibSSE
   GIT_REPOSITORY https://github.com/alandtse/CommonLibSSE-NG.git
-  GIT_TAG v6.4.0
+  GIT_TAG e7863a71523a2896c92ea9d3105c0d121dcdba0d
   GIT_SHALLOW TRUE
   GIT_SUBMODULES_RECURSE TRUE
 )
