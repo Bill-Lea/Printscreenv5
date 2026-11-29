@@ -36,6 +36,19 @@ int oidEncoderPref      ; Encoding
 int oidRateControl      ; Encoding
 int oidContainer        ; Encoding
 
+; --- Option IDs: Panorama page (Phase 8, spec 21 / Phase 8) ---
+int oidPanoPreset
+int oidPanoH
+int oidPanoV
+int oidPanoOverlap
+int oidPanoProjection
+int oidPanoWidth
+int oidPanoType
+int oidPanoEdgeFill
+int oidPanoKeep
+int oidPanoKey
+int oidPanoCancel
+
 ; --- Local state ---
 String MyPath = ""
 String InfoText = ""
@@ -139,6 +152,120 @@ EndFunction
 ; WIDGET ENABLE/DISABLE — single source of truth
 ; ==============================================================================
 
+; --- Panorama page helpers (Phase 8) ---------------------------------------
+
+String[] Function PanoPresetNames()
+    String[] a = new String[6]
+    a[0] = "Landscape 120 x 60"
+    a[1] = "Wide landscape 180 x 60"
+    a[2] = "Extended 270 x 90"
+    a[3] = "Surround 360 x 90"
+    a[4] = "Full spherical 360 x 180"
+    a[5] = "Custom"
+    return a
+EndFunction
+
+String[] Function PanoProjectionNames()
+    String[] a = new String[3]
+    a[0] = "Equirectangular"
+    a[1] = "Cylindrical"
+    a[2] = "Rectilinear"
+    return a
+EndFunction
+
+String[] Function PanoWidthNames()
+    String[] a = new String[5]
+    a[0] = "2048"
+    a[1] = "4096"
+    a[2] = "8192"
+    a[3] = "16384"
+    a[4] = "32768"
+    return a
+EndFunction
+
+String[] Function PanoTypeNames()
+    String[] a = new String[4]
+    a[0] = "PNG"
+    a[1] = "JPG"
+    a[2] = "TIF"
+    a[3] = "BMP"
+    return a
+EndFunction
+
+int Function PanoWidthIndex()
+    int i = PanoWidthNames().Find(MainQuest.PanoramaOutputWidth as String)
+    if (i < 0)
+        i = 2
+    endif
+    return i
+EndFunction
+
+; Spec 5.1 presets. Index 5 (Custom) leaves the coverage unchanged.
+Function ApplyPanoPreset(int idx)
+    MainQuest.PanoramaPreset = idx
+    if (idx == 0)
+        MainQuest.PanoramaHorizontal = 120.0
+        MainQuest.PanoramaVertical = 60.0
+    elseif (idx == 1)
+        MainQuest.PanoramaHorizontal = 180.0
+        MainQuest.PanoramaVertical = 60.0
+    elseif (idx == 2)
+        MainQuest.PanoramaHorizontal = 270.0
+        MainQuest.PanoramaVertical = 90.0
+    elseif (idx == 3)
+        MainQuest.PanoramaHorizontal = 360.0
+        MainQuest.PanoramaVertical = 90.0
+    elseif (idx == 4)
+        MainQuest.PanoramaHorizontal = 360.0
+        MainQuest.PanoramaVertical = 180.0
+    endif
+    ; Full spherical and anything >= 180 vertically can only be equirectangular.
+    if (MainQuest.PanoramaVertical >= 180.0)
+        MainQuest.PanoramaProjection = 0
+    elseif (MainQuest.PanoramaProjection == 2 && MainQuest.PanoramaHorizontal >= 180.0)
+        MainQuest.PanoramaProjection = 0
+    endif
+EndFunction
+
+; Re-derive the preset index after the coverage sliders change.
+Function MatchPanoPreset()
+    float h = MainQuest.PanoramaHorizontal
+    float v = MainQuest.PanoramaVertical
+    if (h == 120.0 && v == 60.0)
+        MainQuest.PanoramaPreset = 0
+    elseif (h == 180.0 && v == 60.0)
+        MainQuest.PanoramaPreset = 1
+    elseif (h == 270.0 && v == 90.0)
+        MainQuest.PanoramaPreset = 2
+    elseif (h == 360.0 && v == 90.0)
+        MainQuest.PanoramaPreset = 3
+    elseif (h == 360.0 && v == 180.0)
+        MainQuest.PanoramaPreset = 4
+    else
+        MainQuest.PanoramaPreset = 5
+    endif
+EndFunction
+
+; Output size for the current settings (spec 17), or why it is not possible.
+String Function PanoSizeText()
+    float w = MainQuest.PanoramaOutputWidth as float
+    float h = MainQuest.PanoramaHorizontal
+    float v = MainQuest.PanoramaVertical
+    int p = MainQuest.PanoramaProjection
+    if (p == 2 && (h >= 180.0 || v >= 180.0))
+        return "Rectilinear needs < 180 deg"
+    elseif (p == 1 && v >= 180.0)
+        return "Cylindrical needs < 180 deg"
+    endif
+    float outH = w * v / h
+    if (p == 1)
+        outH = (w / (h * 0.0174533)) * 2.0 * Math.Tan(v * 0.5)
+    elseif (p == 2)
+        outH = w * Math.Tan(v * 0.5) / Math.Tan(h * 0.5)
+    endif
+    return (w as int) + " x " + ((outH + 0.5) as int) + " px"
+EndFunction
+
 Function EnableWidgetsForType(string imgType)
     ResetImageFlags()
 
@@ -217,9 +344,28 @@ EndEvent
 
 Event OnConfigInit()
     ModName = "PrintScreen"
-    pages = New string[2]
+    SetPages()
+EndEvent
+
+Function SetPages()
+    pages = New string[3]
     pages[0] = "Settings"
     pages[1] = "Video Settings"
+    pages[2] = "Panorama"
+EndFunction
+
+; SkyUI menu versioning: OnConfigInit only runs on first install, so existing
+; saves pick up page changes through this upgrade hook.
+;   2 = Panorama page added
+;   3 = Panorama Debug page removed
+int Function GetVersion()
+    return 3
+EndFunction
+
+Event OnVersionUpdate(int a_version)
+    if (CurrentVersion < 3)
+        SetPages()
+    endif
 EndEvent
 
 Event OnConfigClose()
@@ -400,6 +546,70 @@ Event OnPageReset(string pagename)
         oidEncoderPref = AddMenuOption("Encoder Preference", EncoderOptions()[MainQuest.EncoderPreference], videoFlags)
         oidRateControl = AddMenuOption("Rate Control", RateControlOptions()[MainQuest.RateControl], videoFlags)
         oidContainer = AddMenuOption("Container", ContainerOptions()[MainQuest.VideoContainer], videoFlags)
+
+    ; ==========================================================================
+    ; PANORAMA DEBUG PAGE (Phase 1 diagnostic — spec §10.1)
+    ; Not the final panorama MCM (that is Phase 8). This page exists so the
+    ; camera-calibration facility can be exercised and evaluated in-game
+    ; without console/scripting.
+    ; ==========================================================================
+    ; ==========================================================================
+    ; PANORAMA PAGE (Phase 8, spec 21). Flags are set in the Add*Option calls.
+    ; ==========================================================================
+    elseif (pagename == "Panorama")
+        bool busy = Printscreen_Formula_script.IsPanoramaBusy()
+        int editFlag = OPTION_FLAG_NONE
+        if (busy)
+            editFlag = OPTION_FLAG_DISABLED
+        endif
+        int presetIdx = MainQuest.PanoramaPreset
+        if (presetIdx < 0 || presetIdx > 5)
+            presetIdx = 5
+        endif
+        int projIdx = MainQuest.PanoramaProjection
+        if (projIdx < 0 || projIdx > 2)
+            projIdx = 0
+        endif
+        int typeIdx = PanoTypeNames().Find(MainQuest.PanoramaImageType)
+        if (typeIdx < 0)
+            typeIdx = 0
+        endif
+
+        SetCursorFillMode(TOP_TO_BOTTOM)
+        SetCursorPosition(0)
+        AddHeaderOption("Coverage")
+        oidPanoPreset = AddMenuOption("Preset", PanoPresetNames()[presetIdx], editFlag)
+        oidPanoH = AddSliderOption("Horizontal", MainQuest.PanoramaHorizontal, "{0} deg", editFlag)
+        oidPanoV = AddSliderOption("Vertical", MainQuest.PanoramaVertical, "{0} deg", editFlag)
+        oidPanoOverlap = AddSliderOption("Minimum overlap", MainQuest.PanoramaOverlap, "{0}%", editFlag)
+        AddTextOption("Camera FOV", "Game setting", OPTION_FLAG_DISABLED)
+        AddEmptyOption()
+        AddHeaderOption("Output")
+        oidPanoProjection = AddMenuOption("Projection", PanoProjectionNames()[projIdx], editFlag)
+        oidPanoWidth = AddMenuOption("Width (pixels)", PanoWidthNames()[PanoWidthIndex()], editFlag)
+        AddTextOption("Size", PanoSizeText(), OPTION_FLAG_DISABLED)
+        oidPanoType = AddMenuOption("File type", PanoTypeNames()[typeIdx], editFlag)
+
+        SetCursorPosition(1)
+        AddHeaderOption("Options")
+        oidPanoEdgeFill = AddToggleOption("Edge fill (content-aware)", MainQuest.PanoramaEdgeFill, editFlag)
+        oidPanoKeep = AddToggleOption("Keep source images", MainQuest.PanoramaKeepSources, editFlag)
+        oidPanoKey = AddKeyMapOption("Take Panorama Key", MainQuest.Key_TakePanorama, OPTION_FLAG_WITH_UNMAP)
+        AddEmptyOption()
+        AddHeaderOption("Status")
+        string status = Printscreen_Formula_script.GetPanoramaStatus()
+        if (busy)
+            status = status + " (" + ((Printscreen_Formula_script.GetPanoramaProgress() * 100.0) as int) + "%)"
+        endif
+        AddTextOption("", status, OPTION_FLAG_DISABLED)
+        int cancelFlag = OPTION_FLAG_DISABLED
+        if (busy)
+            cancelFlag = OPTION_FLAG_NONE
+        endif
+        oidPanoCancel = AddTextOption("Cancel running panorama", "Cancel", cancelFlag)
+        AddEmptyOption()
+        AddTextOption("Saved as", "Panorama_<date>_<time>", OPTION_FLAG_DISABLED)
+        AddTextOption("HUD and menus", "Always hidden", OPTION_FLAG_DISABLED)
     endif
 EndEvent
 
@@ -455,6 +665,28 @@ Event OnOptionHighlight(int option)
         SetInfoText("CBR = constant bitrate, VBR = variable (best quality/size), CQP = constant quality.")
     elseif (option == oidContainer)
         SetInfoText("MP4 is universally supported. MKV may be added in a future version.")
+    elseif (option == oidPanoPreset)
+        SetInfoText("Coverage presets (spec 5.1). Full spherical is 360 x 180 and gives a 2:1 equirectangular image. Changing a slider switches to Custom.")
+    elseif (option == oidPanoH)
+        SetInfoText("Horizontal angle to cover, starting from where the camera faces now and sweeping right. 360 = a full turn.")
+    elseif (option == oidPanoV)
+        SetInfoText("Vertical angle to cover, centred on the horizon. 180 = straight up to straight down (equirectangular only).")
+    elseif (option == oidPanoOverlap)
+        SetInfoText("Minimum overlap between neighbouring frames. More overlap = more frames, smoother blending, longer capture.")
+    elseif (option == oidPanoProjection)
+        SetInfoText("Equirectangular: standard 360 viewer format. Cylindrical: less vertical stretch, < 180 deg vertically. Rectilinear: straight lines stay straight, < 180 deg both ways.")
+    elseif (option == oidPanoWidth)
+        SetInfoText("Output width. The height follows from the coverage. Wider than the captured detail adds pixels but no detail (the stitch report warns about it).")
+    elseif (option == oidPanoType)
+        SetInfoText("PNG and TIF keep transparency for any uncovered areas. JPG and BMP have no transparency: uncovered areas become black.")
+    elseif (option == oidPanoEdgeFill)
+        SetInfoText("Fills small uncovered gaps with content-aware PatchMatch (at most 5% of the image). Filled pixels are counted in the panorama's .json file. Off = gaps stay transparent.")
+    elseif (option == oidPanoKeep)
+        SetInfoText("Keep the captured source frames (Source folder) after a successful panorama. Off = they are deleted to save space.")
+    elseif (option == oidPanoKey)
+        SetInfoText("Press to take a panorama with these settings; press again while it runs to cancel. Keep still until the camera stops moving.")
+    elseif (option == oidPanoCancel)
+        SetInfoText("Cancel the running panorama. A cancelled run leaves no files behind (unless Keep source images is on).")
     endif
 EndEvent
 
@@ -486,6 +718,16 @@ Event OnOptionSelect(int option)
     elseif (option == UseJsonFileID)
         MainQuest.UseJsonFile = !MainQuest.UseJsonFile
         SetToggleOptionValue(option, MainQuest.UseJsonFile, false)
+    elseif (option == oidPanoEdgeFill)
+        MainQuest.PanoramaEdgeFill = !MainQuest.PanoramaEdgeFill
+        SetToggleOptionValue(option, MainQuest.PanoramaEdgeFill, false)
+    elseif (option == oidPanoKeep)
+        MainQuest.PanoramaKeepSources = !MainQuest.PanoramaKeepSources
+        SetToggleOptionValue(option, MainQuest.PanoramaKeepSources, false)
+    elseif (option == oidPanoCancel)
+        Printscreen_Formula_script.CancelPanorama()
+        Debug.Notification("Cancelling panorama...")
+        ForcePageReset()
     endif
 EndEvent
 
@@ -494,6 +736,25 @@ EndEvent
 ; ==============================================================================
 
 Event OnOptionKeyMapChange(int option, int keyCode, string conflictControl, string conflictName)
+    if (option == oidPanoKey)
+        if (keyCode < 0)
+            MainQuest.UpdatePanoramaHotkey(-1)            ; unmapped
+        elseif (keyCode == MainQuest.Key_TakePhoto)
+            Debug.MessageBox("That key is already the Take Photo key.")
+            return
+        elseif (conflictName != "" || conflictControl != "" || Input.GetMappedControl(keyCode) != "")
+            Debug.MessageBox("Key conflict detected. Please choose an unassigned key.")
+            return
+        else
+            MainQuest.UpdatePanoramaHotkey(keyCode)
+        endif
+        SetKeyMapOptionValue(option, MainQuest.Key_TakePanorama, false)
+        return
+    endif
+    if (keyCode == MainQuest.Key_TakePanorama && keyCode > 0)
+        Debug.MessageBox("That key is already the Take Panorama key.")
+        return
+    endif
     if (conflictName == "") && (conflictControl == "") && (Input.GetMappedControl(keyCode) == "")
         ; BUG FIX: RegisterForKey/UnregisterForKey are PER-SCRIPT-INSTANCE.
         ; The old code called UnregisterForKey here, which unregistered THIS
@@ -575,6 +836,31 @@ Event OnOptionMenuOpen(int option)
         SetMenuDialogStartIndex(MainQuest.VideoContainer)
         SetMenuDialogDefaultIndex(0)
 
+    ; --- Panorama page ---
+    elseif (option == oidPanoPreset)
+        SetMenuDialogOptions(PanoPresetNames())
+        SetMenuDialogStartIndex(MainQuest.PanoramaPreset)
+        SetMenuDialogDefaultIndex(1)
+
+    elseif (option == oidPanoProjection)
+        SetMenuDialogOptions(PanoProjectionNames())
+        SetMenuDialogStartIndex(MainQuest.PanoramaProjection)
+        SetMenuDialogDefaultIndex(0)
+
+    elseif (option == oidPanoWidth)
+        SetMenuDialogOptions(PanoWidthNames())
+        SetMenuDialogStartIndex(PanoWidthIndex())
+        SetMenuDialogDefaultIndex(2)
+
+    elseif (option == oidPanoType)
+        int t = PanoTypeNames().Find(MainQuest.PanoramaImageType)
+        if (t < 0)
+            t = 0
+        endif
+        SetMenuDialogOptions(PanoTypeNames())
+        SetMenuDialogStartIndex(t)
+        SetMenuDialogDefaultIndex(0)
+
     else
         Debug.MessageBox("Invalid OptionID " + option)
     endif
@@ -637,6 +923,31 @@ Event OnOptionMenuAccept(int option, int index)
     elseif (option == oidContainer)
         MainQuest.VideoContainer = index
         SetMenuOptionValue(oidContainer, ContainerOptions()[index])
+
+    ; --- Panorama page ---
+    elseif (option == oidPanoPreset)
+        if (index >= 0)
+            ApplyPanoPreset(index)
+            ForcePageReset()
+        endif
+
+    elseif (option == oidPanoProjection)
+        if (index >= 0)
+            MainQuest.PanoramaProjection = index
+            ForcePageReset()
+        endif
+
+    elseif (option == oidPanoWidth)
+        if (index >= 0)
+            MainQuest.PanoramaOutputWidth = PanoWidthNames()[index] as int
+            ForcePageReset()
+        endif
+
+    elseif (option == oidPanoType)
+        if (index >= 0)
+            MainQuest.PanoramaImageType = PanoTypeNames()[index]
+            SetMenuOptionValue(option, MainQuest.PanoramaImageType)
+        endif
     endif
 EndEvent
 
@@ -707,6 +1018,25 @@ Event OnOptionSliderOpen(int a_option)
         SetSliderDialogDefaultValue(2.0)
         SetSliderDialogRange(0.5, 10.0)
         SetSliderDialogInterval(0.5)
+
+    ; --- Panorama page ---
+    elseif (a_option == oidPanoH)
+        SetSliderDialogStartValue(MainQuest.PanoramaHorizontal)
+        SetSliderDialogDefaultValue(180.0)
+        SetSliderDialogRange(10.0, 360.0)
+        SetSliderDialogInterval(5.0)
+
+    elseif (a_option == oidPanoV)
+        SetSliderDialogStartValue(MainQuest.PanoramaVertical)
+        SetSliderDialogDefaultValue(60.0)
+        SetSliderDialogRange(10.0, 180.0)
+        SetSliderDialogInterval(5.0)
+
+    elseif (a_option == oidPanoOverlap)
+        SetSliderDialogStartValue(MainQuest.PanoramaOverlap)
+        SetSliderDialogDefaultValue(30.0)
+        SetSliderDialogRange(10.0, 90.0)
+        SetSliderDialogInterval(5.0)
     endif
 EndEvent
 
@@ -755,5 +1085,23 @@ Event OnOptionSliderAccept(int a_option, float a_value)
     elseif (a_option == oidKeyframeInterval)
         MainQuest.KeyframeInterval = a_value
         SetSliderOptionValue(oidKeyframeInterval, MainQuest.KeyframeInterval, "{1} s")
+
+    ; --- Panorama page (refresh: preset label and output size depend on these) ---
+    elseif (a_option == oidPanoH)
+        MainQuest.PanoramaHorizontal = a_value
+        MatchPanoPreset()
+        ForcePageReset()
+
+    elseif (a_option == oidPanoV)
+        MainQuest.PanoramaVertical = a_value
+        if (a_value >= 180.0)
+            MainQuest.PanoramaProjection = 0        ; only equirectangular reaches the poles
+        endif
+        MatchPanoPreset()
+        ForcePageReset()
+
+    elseif (a_option == oidPanoOverlap)
+        MainQuest.PanoramaOverlap = a_value
+        SetSliderOptionValue(oidPanoOverlap, MainQuest.PanoramaOverlap, "{0}%")
     endif
 EndEvent

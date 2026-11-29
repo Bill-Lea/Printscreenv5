@@ -1,0 +1,532 @@
+#include "PCH.h"
+#include "Panorama/PanoramaCapture.h"
+#include "Panorama/PanoramaCamera.h"
+#include "Panorama/PanoramaUIGuard.h"
+#include "Panorama/PanoramaScanPlanner.h"
+#include "Panorama/GameThread.h"
+#include "capture/CancellationToken.h"
+#include "capture/CaptureRequest.h"
+#include "capture/FrameAcquirer.h"
+#include "capture/GameCamera.h"
+#include "encoding/StillEncoder.h"
+#include "ui/UIController.h"
+#include "ui/MenuEventSink.h"
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <thread>
+
+// ============================================================
+// PanoramaCapture (spec §12) — implementation
+//
+// Output layout (spec §23):
+//   <basePath>\Source\Frame0001.png + Frame0001.json ...
+//   <basePath>\Diagnostics\ScanPlan.json
+//
+// Existing files are never silently overwritten (§23): the
+// start fails with OUTPUT_DIR_NOT_EMPTY if Source\ has files.
+// ============================================================
+
+namespace
+{
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDegToRad = kPi / 180.0;
+
+    struct CamSample
+    {
+        bool   valid{ false };
+        double pos[3]{ 0, 0, 0 };
+        // world.rotate columns = [forward, up, right] (measured, Phase 2 §5)
+        double fwd[3]{ 0, 0, 0 };
+        double up[3]{ 0, 0, 0 };
+        double right[3]{ 0, 0, 0 };
+        double hfovDeg{ 0 };
+        double vfovDeg{ 0 };
+        double frustum[4]{ 0, 0, 0, 0 };  // l, r, t, b (tangents)
+        double nearZ{ 0 }, farZ{ 0 };
+        double port[4]{ 0, 1, 1, 0 };
+        bool   showMenus{ true };
+    };
+
+    // ============================================================
+    // Unpause (run 6 lesson): the capture is typically started from
+    // the MCM, a PAUSING menu. ShowMenus(false) only hides rendering;
+    // the world render freezes (byte-identical frames) while camera
+    // state math keeps updating. Fix: close every open pausing menu
+    // (UIMessageQueue kHide == the engine's normal menu-close path,
+    // same as MCM's Exit button), then verify none remain.
+    // ============================================================
+    bool ClosePausingMenus()
+    {
+        std::atomic<bool> anyClosed{ false };
+        GameThread::RunOnMainThread([&]() {
+            auto* ui = RE::UI::GetSingleton();
+            if (!ui)
+                return;
+            // SE IMenu carries no name member; iterate the known pausing
+            // menu names (same set MenuEventSink uses) and close the ones
+            // actually on the stack. kHide == the engine's normal close
+            // path (same as the menu's own Exit button).
+            for (const auto& name : MenuEventSink::GetPauseOrInputMenus()) {
+                auto menu = ui->GetMenu(name);
+                if (menu && menu->OnStack()) {
+                    if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+                        q->AddMessage(RE::BSFixedString(name),
+                                      RE::UI_MESSAGE_TYPE::kHide, nullptr);
+                        anyClosed.store(true);
+                    }
+                }
+            }
+        });
+        return anyClosed.load();
+    }
+
+    bool IsGamePausedCached()
+    {
+        return MenuEventSink::GetSingleton()->IsGamePaused();
+    }
+
+    CamSample SampleCamera()
+    {
+        CamSample s;
+        GameThread::RunOnMainThread([&s]() {
+            auto* cam = RE::Main::WorldRootCamera();
+            if (!cam)
+                return;
+            const auto& wt = cam->world;
+            s.pos[0] = wt.translate.x;
+            s.pos[1] = wt.translate.y;
+            s.pos[2] = wt.translate.z;
+            s.fwd[0] = wt.rotate.entry[0][0];
+            s.fwd[1] = wt.rotate.entry[1][0];
+            s.fwd[2] = wt.rotate.entry[2][0];
+            s.up[0]  = wt.rotate.entry[0][1];
+            s.up[1]  = wt.rotate.entry[1][1];
+            s.up[2]  = wt.rotate.entry[2][1];
+            s.right[0] = wt.rotate.entry[0][2];
+            s.right[1] = wt.rotate.entry[1][2];
+            s.right[2] = wt.rotate.entry[2][2];
+
+            const auto& fr = cam->GetRuntimeData2().viewFrustum;
+            s.frustum[0] = fr.fLeft;  s.frustum[1] = fr.fRight;
+            s.frustum[2] = fr.fTop;   s.frustum[3] = fr.fBottom;
+            s.nearZ = fr.fNear; s.farZ = fr.fFar;
+            if (fr.fRight > 0.0 && fr.fTop > 0.0) {
+                s.hfovDeg = 2.0 * std::atan(fr.fRight) / kDegToRad;
+                s.vfovDeg = 2.0 * std::atan(fr.fTop) / kDegToRad;
+            }
+            s.showMenus = RE::UI::GetSingleton()->IsShowingMenus();
+            s.valid = true;
+        });
+        return s;
+    }
+
+    // Rotation matrix R with columns [fwd, up, right] (world axes of the
+    // camera) -> quaternion (w,x,y,z). Standard Shepperd's method.
+    void MatrixToQuat(const double (&R)[3][3], double (&q)[4])
+    {
+        const double tr = R[0][0] + R[1][1] + R[2][2];
+        if (tr > 0.0) {
+            const double s = std::sqrt(tr + 1.0) * 2.0;
+            q[0] = 0.25 * s;
+            q[1] = (R[1][2] - R[2][1]) / s;
+            q[2] = (R[2][0] - R[0][2]) / s;
+            q[3] = (R[0][1] - R[1][0]) / s;
+        } else if (R[0][0] > R[1][1] && R[0][0] > R[2][2]) {
+            const double s = std::sqrt(1.0 + R[0][0] - R[1][1] - R[2][2]) * 2.0;
+            q[0] = (R[1][2] - R[2][1]) / s;
+            q[1] = 0.25 * s;
+            q[2] = (R[0][1] + R[1][0]) / s;
+            q[3] = (R[2][0] + R[0][2]) / s;
+        } else if (R[1][1] > R[2][2]) {
+            const double s = std::sqrt(1.0 + R[1][1] - R[0][0] - R[2][2]) * 2.0;
+            q[0] = (R[2][0] - R[0][2]) / s;
+            q[1] = (R[0][1] + R[1][0]) / s;
+            q[2] = 0.25 * s;
+            q[3] = (R[1][2] + R[2][1]) / s;
+        } else {
+            const double s = std::sqrt(1.0 + R[2][2] - R[0][0] - R[1][1]) * 2.0;
+            q[0] = (R[0][1] - R[1][0]) / s;
+            q[1] = (R[2][0] + R[0][2]) / s;
+            q[2] = (R[1][2] + R[2][1]) / s;
+            q[3] = 0.25 * s;
+        }
+    }
+
+    std::string F(double v)
+    {
+        std::ostringstream o;
+        o.precision(10);
+        o << v;
+        return o.str();
+    }
+
+    void WriteTextFile(const std::filesystem::path& a_p, const std::string& a_data)
+    {
+        std::ofstream f(a_p, std::ios::binary | std::ios::trunc);
+        if (f.is_open())
+            f << a_data;
+    }
+
+    std::string FrameMetadataJson(std::uint32_t a_index,
+                                  const CamSample& a_cam,
+                                  double a_reqYawDeg, double a_reqPitchDeg,
+                                  std::uint32_t a_w, std::uint32_t a_h,
+                                  long long a_timestampMs,
+                                  const std::string& a_backend)
+    {
+        // R columns = [fwd, up, right]; world axes as row-major 3x3.
+        double R[3][3] = {
+            { a_cam.fwd[0], a_cam.up[0], a_cam.right[0] },
+            { a_cam.fwd[1], a_cam.up[1], a_cam.right[1] },
+            { a_cam.fwd[2], a_cam.up[2], a_cam.right[2] },
+        };
+        double q[4];
+        MatrixToQuat(R, q);
+
+        // View matrix (world->camera, right-handed, camera looks down +Z):
+        // V = [ right; up; -? ] — Gamebryo/NiCamera convention measured in
+        // Phase 1: worldToCam rows carry frustum scale; the UNSCALED view
+        // rotation is rows [right, up, fwd] with translation
+        // t_i = -row_i · pos. Stored row-major 4x4.
+        const double V[4][4] = {
+            { a_cam.right[0], a_cam.right[1], a_cam.right[2],
+              -(a_cam.right[0]*a_cam.pos[0] + a_cam.right[1]*a_cam.pos[1] + a_cam.right[2]*a_cam.pos[2]) },
+            { a_cam.up[0],    a_cam.up[1],    a_cam.up[2],
+              -(a_cam.up[0]*a_cam.pos[0] + a_cam.up[1]*a_cam.pos[1] + a_cam.up[2]*a_cam.pos[2]) },
+            { a_cam.fwd[0],   a_cam.fwd[1],   a_cam.fwd[2],
+              -(a_cam.fwd[0]*a_cam.pos[0] + a_cam.fwd[1]*a_cam.pos[1] + a_cam.fwd[2]*a_cam.pos[2]) },
+            { 0, 0, 0, 1 },
+        };
+
+        // Projection matrix (convention B tangents, symmetric assumed; use
+        // actual frustum values): D3D-style [0,1] depth.
+        const double l = a_cam.frustum[0], r = a_cam.frustum[1];
+        const double t = a_cam.frustum[2], b = a_cam.frustum[3];
+        const double n = (a_cam.nearZ > 0.0 ? a_cam.nearZ : 1.0);
+        const double f = (a_cam.farZ > 0.0 ? a_cam.farZ : 1000.0);
+        double P[4][4] = {};
+        P[0][0] = 2.0 / (r - l);           P[2][0] = (r + l) / (r - l);
+        P[1][1] = 2.0 / (t - b);           P[2][1] = (t + b) / (t - b);
+        P[2][2] = f / (n - f);            P[3][2] = n * f / (n - f);
+        P[2][3] = -1.0;
+
+        std::ostringstream j;
+        j << "{\"frame\":" << a_index
+          << ",\"timestampMs\":" << a_timestampMs
+          << ",\"width\":" << a_w << ",\"height\":" << a_h
+          << ",\"cameraPos\":[" << F(a_cam.pos[0]) << "," << F(a_cam.pos[1])
+          << "," << F(a_cam.pos[2]) << "]"
+          << ",\"quaternion\":[" << F(q[0]) << "," << F(q[1]) << ","
+          << F(q[2]) << "," << F(q[3]) << "]"
+          << ",\"rotationMatrix\":[";   // row-major, columns=fwd,up,right
+        for (int rI = 0; rI < 3; ++rI)
+            for (int cI = 0; cI < 3; ++cI)
+                j << (rI || cI ? "," : "") << F(R[rI][cI]);
+        j << "]"
+          << ",\"viewMatrix\":[";       // row-major 4x4
+        for (int rI = 0; rI < 4; ++rI)
+            for (int cI = 0; cI < 4; ++cI)
+                j << (rI || cI ? "," : "") << F(V[rI][cI]);
+        j << "]"
+          << ",\"projectionMatrix\":[";  // row-major 4x4
+        for (int rI = 0; rI < 4; ++rI)
+            for (int cI = 0; cI < 4; ++cI)
+                j << (rI || cI ? "," : "") << F(P[rI][cI]);
+        j << "]"
+          << ",\"hfovDeg\":" << F(a_cam.hfovDeg)
+          << ",\"vfovDeg\":" << F(a_cam.vfovDeg)
+          << ",\"near\":" << F(a_cam.nearZ)
+          << ",\"far\":" << F(a_cam.farZ)
+          << ",\"intrinsics\":{"
+          << "\"fx\":" << F(a_w / (2.0 * a_cam.frustum[1]))
+          << ",\"fy\":" << F(a_h / (2.0 * a_cam.frustum[2]))
+          << ",\"cx\":" << F(a_w / 2.0)
+          << ",\"cy\":" << F(a_h / 2.0)
+          << "}"
+          << ",\"scanYawDeg\":" << F(a_reqYawDeg)
+          << ",\"scanPitchDeg\":" << F(a_reqPitchDeg)
+          << ",\"viewport\":[" << F(a_cam.port[0]) << "," << F(a_cam.port[1])
+          << "," << F(a_cam.port[2]) << "," << F(a_cam.port[3]) << "]"
+          << ",\"pixelFormat\":\"B8G8R8A8\""
+          << ",\"colorSpace\":\"sRGB (assumed; DWM composition)\""
+          << ",\"backend\":\"" << a_backend << "\""
+          << ",\"showMenus\":" << (a_cam.showMenus ? "true" : "false")
+          << "}";
+        return j.str();
+    }
+}
+
+PanoramaCapture::Progress g_progress;
+std::atomic<bool>        g_running{ false };
+
+bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
+{
+    bool expected = false;
+    if (!g_running.compare_exchange_strong(expected, true))
+        return false;
+
+    g_progress = Progress{};
+    g_progress.running = true;
+
+    std::thread([cfg = a_cfg, token = std::move(a_token)]() {
+        const std::filesystem::path base(cfg.basePath);
+        const auto srcDir = base / L"Source";
+        const auto diagDir = base / L"Diagnostics";
+
+        auto fail = [&](const std::string& code) {
+            g_progress.error = code;
+            g_progress.succeeded = false;
+            g_progress.running = false;
+            g_running.store(false);
+            logger::error("PanoramaCapture: failed: {}", code);
+        };
+        auto finish = [&]() {
+            g_progress.running = false;
+            g_progress.succeeded = g_progress.error.empty();
+            g_running.store(false);
+        };
+
+        try {
+            // ---- Output dirs (§23: no silent overwrite) ----
+            if (exists(srcDir) && !is_empty(srcDir)) {
+                fail("OUTPUT_DIR_NOT_EMPTY");
+                return;
+            }
+            create_directories(srcDir);
+            create_directories(diagDir);
+
+            // ---- FOV (§11.1 input): live-measured by default ----
+            double hfov = cfg.hfovDeg;
+            if (hfov <= 0.0)
+                hfov = GameCamera::GetHorizontalFOVDegrees();
+            if (hfov <= 1.0 || hfov >= 170.0) {
+                fail("FOV_UNAVAILABLE");
+                return;
+            }
+            const double vfov =
+                2.0 * std::atan(std::tan(hfov / 2.0 * kDegToRad) * (9.0 / 16.0))
+                / kDegToRad;
+
+            // ---- Plan (Phase 3) ----
+            PanoramaScanPlanner::Input pin;
+            pin.horizontalCoverageDeg = cfg.horizontalCoverageDeg;
+            pin.verticalCoverageDeg   = cfg.verticalCoverageDeg;
+            pin.hfovDeg               = hfov;
+            pin.vfovDeg               = vfov;
+            pin.minOverlap            = cfg.minimumOverlap;
+            pin.centerPitchDeg        = cfg.centerPitchDeg;
+            pin.sourceWidth           = cfg.sourceWidth  ? cfg.sourceWidth  : 1920;
+            pin.sourceHeight          = cfg.sourceHeight ? cfg.sourceHeight : 1080;
+            const auto plan = PanoramaScanPlanner::MakePlan(pin);
+            WriteTextFile(diagDir / L"ScanPlan.json",
+                          PanoramaScanPlanner::ToJson(plan, pin));
+            if (!plan.valid) {
+                fail("PLANNING_FAILED: " + plan.errorMessage);
+                return;
+            }
+            g_progress.captureTotal =
+                static_cast<std::uint32_t>(plan.captures.size());
+
+            // ---- UI guard FIRST (§12.1: hide before any camera movement) ----
+            PanoramaUIGuard guard(cfg.uiTimeoutMs, 2, cfg.maxRehides);
+            if (!guard.Acquire()) {
+                fail("UI_SUPPRESSION_FAILED");
+                return;
+            }
+
+            // ---- Unpause (run 6 fix): close pausing menus (MCM et al.) ----
+            ClosePausingMenus();
+            for (int w = 0; w < 20 && IsGamePausedCached(); ++w) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                ClosePausingMenus();
+            }
+            if (IsGamePausedCached()) {
+                guard.Restore();
+                fail("GAME_PAUSED");
+                return;
+            }
+
+            // ---- Camera ----
+            PanoramaCamera cam;
+            if (!cam.Acquire()) {
+                guard.Restore();
+                fail("CAMERA_ACQUIRE_FAILED");
+                return;
+            }
+
+            // ---- Frame acquisition (existing infrastructure) ----
+            FrameAcquirer acquirer(token);
+            if (FAILED(acquirer.Initialize())) {
+                cam.Restore();
+                guard.Restore();
+                fail("DUPLICATION_INIT_FAILED");
+                return;
+            }
+
+            CaptureRequest req;
+            req.outputDir      = srcDir;
+            req.format         = ImageFormat::PNG;
+            req.pngCompression = cfg.pngCompression;
+            req.autoUI         = false;   // guard owns the UI
+            StillEncoder encoder(req);
+
+            double basePos[3] = { 0, 0, 0 };
+            bool   haveBase = false;
+            std::size_t prevHash = 0;
+            bool        havePrevHash = false;
+
+            for (std::size_t i = 0; i < plan.captures.size(); ++i) {
+                if (token && token->IsCancelled()) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("CANCELLED");
+                    return;
+                }
+                const auto& cap = plan.captures[i];
+
+                // 1-2: aim + settle (frames keep rendering: worker thread)
+                if (!cam.AimTo(cap.yawDeg, cap.pitchDeg)) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("CAMERA_AIM_FAILED");
+                    return;
+                }
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(cfg.settleMs));
+
+                // 5: per-frame UI verify (§12.4.3)
+                if (!guard.VerifyBeforeFrame()) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("UI_VISIBILITY_CHANGED");
+                    return;
+                }
+
+                // 4+6: acquire — AcquireNextFrame only returns on a NEW
+                // presented frame, so success IS the new-frame confirm.
+                DirectX::ScratchImage img;
+                HRESULT hr = acquirer.AcquireFrame(img);
+                for (int retry = 0; FAILED(hr) && hr != E_ABORT &&
+                     retry < 4; ++retry) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    hr = acquirer.AcquireFrame(img);
+                }
+                if (FAILED(hr)) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("FRAME_ACQUIRE_FAILED");
+                    return;
+                }
+
+                // 6b: metadata AT acquire time (main thread)
+                const CamSample camState = SampleCamera();
+
+                // 7: validate the image
+                const auto& meta = img.GetMetadata();
+                if (meta.width == 0 || meta.height == 0 || !img.GetPixels()) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("IMAGE_VALIDATION_FAILED");
+                    return;
+                }
+                // 7b: render-stagnation gate (run 6 lesson): a paused game
+                // produces byte-identical frames. Hash pixels; if identical
+                // to the previous frame, the render is frozen — fail loudly.
+                // (Legit identical frames are impossible here: TAA,
+                // animation, water and lighting always vary.)
+                static_assert(sizeof(size_t) >= 8, "");
+                const std::size_t pxBytes = static_cast<std::size_t>(meta.width) *
+                    meta.height * (meta.format == DXGI_FORMAT_B8G8R8A8_UNORM ? 4 : 4);
+                const std::size_t hash = std::hash<std::string_view>{}(
+                    std::string_view(reinterpret_cast<const char*>(img.GetPixels()),
+                                     std::min<std::size_t>(pxBytes, 1u << 20)));
+                if (havePrevHash && hash == prevHash) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail("RENDER_STAGNATION");
+                    return;
+                }
+                prevHash    = hash;
+                havePrevHash = true;
+                if (!haveBase) {
+                    basePos[0] = camState.pos[0];
+                    basePos[1] = camState.pos[1];
+                    basePos[2] = camState.pos[2];
+                    haveBase = true;
+                }
+                const double drift = std::sqrt(
+                    (camState.pos[0]-basePos[0])*(camState.pos[0]-basePos[0]) +
+                    (camState.pos[1]-basePos[1])*(camState.pos[1]-basePos[1]) +
+                    (camState.pos[2]-basePos[2])*(camState.pos[2]-basePos[2]));
+                if (drift > 0.01) {   // §4.2 gate
+                    cam.Restore();
+                    guard.Restore();
+                    fail("PIVOT_DRIFT");
+                    return;
+                }
+
+                // 8-10: store PNG + JSON
+                wchar_t name[32];
+                swprintf_s(name, L"Frame%04u.png",
+                           static_cast<unsigned>(i + 1));
+                const auto pngPath = srcDir / name;
+                const auto enc = encoder.Encode(img, pngPath, token);
+                if (!enc.success) {
+                    cam.Restore();
+                    guard.Restore();
+                    fail(enc.error == "Cancelled" ? "CANCELLED"
+                                                    : "ENCODE_FAILED");
+                    return;
+                }
+
+                long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+                wchar_t jsonName[32];
+                swprintf_s(jsonName, L"Frame%04u.json",
+                           static_cast<unsigned>(i + 1));
+                WriteTextFile(srcDir / jsonName,
+                    FrameMetadataJson(static_cast<std::uint32_t>(i + 1),
+                        camState, cap.yawDeg, cap.pitchDeg,
+                        static_cast<std::uint32_t>(meta.width),
+                        static_cast<std::uint32_t>(meta.height), ts,
+                        "DesktopDuplication"));
+
+                ++g_progress.capturesDone;
+            }
+
+            // ---- Restore: camera FIRST, then UI (§12.4.4 / §19) ----
+            cam.Restore();
+            guard.Restore();
+
+            g_progress.outputDir = base;
+            finish();
+            logger::info("PanoramaCapture: completed {} frames in {}",
+                         g_progress.capturesDone, base.string());
+        } catch (const Cancelled&) {
+            fail("CANCELLED");
+        } catch (const std::exception& e) {
+            logger::error("PanoramaCapture: exception: {}", e.what());
+            fail("EXCEPTION");
+        } catch (...) {
+            fail("EXCEPTION");
+        }
+    }).detach();
+
+    return true;
+}
+
+PanoramaCapture::Progress PanoramaCapture::Poll(std::string* a_resultJson)
+{
+    (void)a_resultJson;   // result JSON = ScanPlan.json + progress; Phase 5 consumes
+    return g_progress;
+}
+
+bool PanoramaCapture::IsRunning()
+{
+    return g_running.load();
+}

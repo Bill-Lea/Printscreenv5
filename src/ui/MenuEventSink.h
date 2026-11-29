@@ -35,6 +35,20 @@ public:
     // Use this instead of querying C++ menu state repeatedly from Papyrus.
     bool IsGamePaused() const noexcept { return isPaused_.load(); }
 
+    // Self-heal: the engine's own pause counter (UI::GameIsPaused, read on
+    // the main thread by the caller) is authoritative. If the engine says
+    // the game is NOT paused, forget every pausing menu we think is open -
+    // a missed or unclassifiable close event can no longer leave the cached
+    // state stuck on "paused".
+    void ResyncPaused(bool a_enginePaused);
+
+    // The known pausing-menu names (shared with PanoramaCapture's
+    // unpause step).
+    static const std::set<std::string>& GetPauseOrInputMenus() noexcept
+    {
+        return kPauseOrInputMenus;
+    }
+
     RE::BSEventNotifyControl ProcessEvent(
         const RE::MenuOpenCloseEvent*,
         RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override;
@@ -53,6 +67,14 @@ private:
     mutable std::mutex           tokenMutex_;
     CancellationToken::WeakPtr   captureToken_;
     std::atomic<bool>            isPaused_{false};
+
+    // Pausing menus currently open, recorded by name when they OPEN. A
+    // close is matched against this set instead of re-classifying the
+    // menu: by the time the close event fires the menu object may already
+    // be destroyed (Loading Menu after coc), so its kPausesGame flag can no
+    // longer be read. isPaused_ == !openPauseMenus_.empty().
+    std::set<std::string>        openPauseMenus_;
+    mutable std::mutex           pauseMutex_;
 
     // Menus that should NOT cancel a capture
     static const std::set<std::string> kIgnoredMenus;

@@ -70,6 +70,11 @@ endif()
 
 # Optional PNG (APNG enabled by your vcpkg.json features)
 find_package(PNG QUIET)                         # PNG::PNG (optional)
+# OpenCV (spec §2.2 authorized dep; edge fill ONLY — core/imgproc/photo)
+find_package(OpenCV QUIET COMPONENTS core imgproc photo)
+if(NOT OpenCV_FOUND)
+  message(WARNING "OpenCV not found: edge fill (Phase 5.1) will not be built")
+endif()
 if(PRINTSCREEN_WITH_LODEPNG)
   find_package(lodepng QUIET)
 endif()
@@ -79,7 +84,7 @@ endif()
 # -------------------------
 set(PROJ_ROOT "${CMAKE_CURRENT_LIST_DIR}/..") # repo root (parent of src)
 
-file(GLOB_RECURSE PRINTSCREEN_SOURCES
+file(GLOB_RECURSE PRINTSCREEN_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_LIST_DIR}/*.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/*.cc"
   "${CMAKE_CURRENT_LIST_DIR}/*.cxx"
@@ -90,6 +95,16 @@ list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/out/.*")
 list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/files5000/.*")
 list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/PapyrusInterface_NoMenu_Update/.*")
 list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*CMakeCXXCompilerId\\.cpp$")
+# Panorama edge fill (spec §2.2 / §14.2): the ported PhotoFileMergeV2
+# processor needs OpenCV. Without it the plugin still builds; the
+# OpenCV-free adapter (PanoramaEdgeFill.cpp) then reports edge fill as
+# unavailable and panoramas are written unfilled with a warning.
+if(NOT OpenCV_FOUND)
+  list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/Panorama/EdgeFill/EdgeFillProcessor\\.cpp$")
+  list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/Panorama/EdgeFill/PatchMatchInpainter\\.cpp$")
+endif()
+# Linux check harness and other pipeline tests never belong in the DLL.
+list(FILTER PRINTSCREEN_SOURCES EXCLUDE REGEX ".*/pipeline_output/.*")
 file(GLOB_RECURSE PRINTSCREEN_HEADERS
   "${CMAKE_CURRENT_LIST_DIR}/*.h"
   "${CMAKE_CURRENT_LIST_DIR}/*.hpp"
@@ -185,6 +200,7 @@ message(STATUS "Windows SDK UCRT Path: ${_WIN_SDK_UCRT_PATH}")
 set(WINDOWSCODECS_LIB "${_WIN_SDK_LIB_PATH}/Windowscodecs.lib")
 set(OLE32_LIB        "${_WIN_SDK_LIB_PATH}/Ole32.Lib")
 set(D3D11_LIB        "${_WIN_SDK_LIB_PATH}/d3d11.lib")
+set(D3DCOMPILER_LIB "${_WIN_SDK_LIB_PATH}/d3dcompiler.lib")
 set(DXGI_LIB         "${_WIN_SDK_LIB_PATH}/dxgi.lib")
 set(PROPSYS_LIB      "${_WIN_SDK_LIB_PATH}/propsys.lib")
 set(VERSION_LIB      "${_WIN_SDK_LIB_PATH}/version.lib")
@@ -226,6 +242,7 @@ target_link_libraries(${PLUGIN_TARGET} PRIVATE
   ${WINDOWSCODECS_LIB}
   ${OLE32_LIB}
   ${D3D11_LIB}
+  ${D3DCOMPILER_LIB}
   ${DXGI_LIB}
   ${PROPSYS_LIB}
   ${KERNEL32_LIB}
@@ -243,6 +260,7 @@ target_link_libraries(${PLUGIN_TARGET} PRIVATE
   ${MFUUID_LIB}
   ${STRMIIDS_LIB}
   $<$<BOOL:${PNG_FOUND}>:PNG::PNG>
+  $<$<BOOL:${OpenCV_FOUND}>:${OpenCV_LIBS}>
   $<$<TARGET_EXISTS:lodepng>:lodepng>
   ${VERSION_LIB}
   ${WINMM_LIB}
@@ -265,6 +283,11 @@ target_compile_definitions(Printscreen PRIVATE
     WINVER=0x0A00
     _WIN32_WINNT=0x0A00
 )
+if(OpenCV_FOUND)
+  # Enables the real content-aware edge fill (spec §14.2).
+  target_compile_definitions(Printscreen PRIVATE PRINTSCREEN_HAS_OPENCV=1)
+  message(STATUS "Panorama edge fill: OpenCV ${OpenCV_VERSION} (core/imgproc/photo)")
+endif()
 # --- vcpkg include fallback ---
 # Some dependency packages (e.g. CommonLibSSE) inject /external:I... compiler
 # flags that restrict the include path to only vcpkg directories.  This breaks

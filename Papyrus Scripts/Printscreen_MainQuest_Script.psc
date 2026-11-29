@@ -55,6 +55,23 @@ int    Property VideoContainer      = 0    Auto    ; 0=MP4
 bool Property Menu = true Auto      ; hide HUD/menus during capture (passed to TakePhoto)
 int  Property Key_TakePhoto = 14 Auto
 
+; ==============================================================================
+; PANORAMA (spec 21.3) - persisted in the JSON file. Missing keys take their
+; defaults individually; they are NOT in jsonComplete(), so upgrading never
+; resets an existing user's settings.
+; ==============================================================================
+Float  Property PanoramaHorizontal   = 180.0 Auto   ; degrees, 1-360
+Float  Property PanoramaVertical     = 90.0  Auto   ; degrees, 1-180
+Float  Property PanoramaFOV          = 0.0   Auto   ; 0 = use the game's FOV
+Float  Property PanoramaOverlap      = 30.0  Auto   ; percent, 10-90
+Int    Property PanoramaProjection   = 0     Auto   ; 0 equirect, 1 cylindrical, 2 rectilinear
+Int    Property PanoramaOutputWidth  = 8192  Auto   ; 2048/4096/8192/16384/32768
+Int    Property PanoramaPreset       = 1     Auto   ; MCM preset index (5 = custom)
+String Property PanoramaImageType    = "PNG" Auto   ; PNG, JPG, TIF, BMP
+Bool   Property PanoramaKeepSources  = False Auto
+Bool   Property PanoramaEdgeFill     = False Auto
+Int    Property Key_TakePanorama     = -1    Auto   ; unbound by default
+
 
 ; ==============================================================================
 ; JSON PERSISTENCE
@@ -77,6 +94,9 @@ float LastKeyPressTime = 0.0
 ; returns "Started:<seq>"; the PrintScreenComplete event echoes it back in
 ; numArg so a late event from an earlier capture can be told apart and ignored.
 int   _CaptureSeq = 0
+; Sequence of the panorama we are waiting on (0 = none); see OnPanoramaComplete.
+int   _PanoramaSeq = 0
+float LastPanoramaKeyTime = 0.0
 
 ; ==============================================================================
 ; INITIALIZATION
@@ -95,6 +115,12 @@ Function InitializePrintscreen()
     ; mod event, by name, so sibling scripts on the quest (the MCM) keep theirs.
     UnregisterForKey(Key_TakePhoto)
     UnregisterForModEvent("PrintScreenComplete")
+    if (Key_TakePanorama > 0)
+        UnregisterForKey(Key_TakePanorama)
+    endif
+    UnregisterForModEvent("PrintScreenPanoramaComplete")
+    _PanoramaSeq = 0
+    LastPanoramaKeyTime = 0.0
     ; reset stale capture state before re-registering
     _ResetCaptureState()
     ; LastKeyPressTime is baked into the save, but GetCurrentRealTime() resets
@@ -109,6 +135,7 @@ Function InitializePrintscreen()
     RegisterForKey(Key_TakePhoto)
     ;Register for the completion event in case it was missed during capture
     RegisterForModEvent("PrintScreenComplete", "OnPrintScreenComplete")
+    _RegisterPanorama()
     ; Was a Debug.MessageBox — far too intrusive for something that now runs
     ; on every single game load (the OnPlayerLoadGame wiring is fixed).
     Debug.Notification("PrintScreen " + Version + " re-initialized")
@@ -144,6 +171,7 @@ Event OnInit()
         Endif                                                                          
         RegisterForKey(Key_TakePhoto)
         RegisterForModEvent("PrintScreenComplete", "OnPrintScreenComplete")
+        _RegisterPanorama()
         Debug.Notification("PrintScreen " + Version + " initialized (event-driven)")
     endif
 EndEvent
@@ -179,6 +207,18 @@ Function WriteJson()
     ; UI
     Printscreen_JSON_script.SetIntValue(jsonFilename, "Menu", Menu as int)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "Key_TakePhoto", Key_TakePhoto)
+    ; Panorama (spec 21.3) - bools stored as ints, like Menu
+    Printscreen_JSON_script.SetFloatValue(jsonFilename, "PanoramaHorizontal", PanoramaHorizontal)
+    Printscreen_JSON_script.SetFloatValue(jsonFilename, "PanoramaVertical", PanoramaVertical)
+    Printscreen_JSON_script.SetFloatValue(jsonFilename, "PanoramaFOV", PanoramaFOV)
+    Printscreen_JSON_script.SetFloatValue(jsonFilename, "PanoramaOverlap", PanoramaOverlap)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaProjection", PanoramaProjection)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaOutputWidth", PanoramaOutputWidth)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaPreset", PanoramaPreset)
+    Printscreen_JSON_script.SetStringValue(jsonFilename, "PanoramaImageType", PanoramaImageType)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaKeepSources", PanoramaKeepSources as int)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaEdgeFill", PanoramaEdgeFill as int)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "Key_TakePanorama", Key_TakePanorama)
 
     Printscreen_JSON_script.Save(jsonFilename)
     Debug.Notification("PrintScreen: Config saved to JSON") 
@@ -223,6 +263,9 @@ Function ReadJson()
     endif
 
     Key_TakePhoto = Printscreen_JSON_script.GetIntValue(jsonFilename, "Key_TakePhoto", -1)
+
+    ; Panorama: each missing key keeps its default on its own (spec 21.3).
+    ReadPanoramaJson()
 
     Debug.Notification("PrintScreen: Config loaded from JSON ") 
 EndFunction
@@ -559,7 +602,116 @@ Validate_RateControl()
 Validate_VideoContainer()
 Validate_Menu()
 Validate_Key_TakePhoto()
+Validate_PanoramaHorizontal()
+Validate_PanoramaVertical()
+Validate_PanoramaFOV()
+Validate_PanoramaOverlap()
+Validate_PanoramaProjection()
+Validate_PanoramaOutputWidth()
+Validate_PanoramaImageType()
+Validate_Key_TakePanorama()
 endFunction
+
+; --- Panorama settings (spec 21.3) ------------------------------------------
+
+Function ReadPanoramaJson()
+    float f = Printscreen_JSON_script.GetFloatValue(jsonFilename, "PanoramaHorizontal", -1.0)
+    if (f > 0.0)
+        PanoramaHorizontal = f
+    endif
+    f = Printscreen_JSON_script.GetFloatValue(jsonFilename, "PanoramaVertical", -1.0)
+    if (f > 0.0)
+        PanoramaVertical = f
+    endif
+    f = Printscreen_JSON_script.GetFloatValue(jsonFilename, "PanoramaFOV", -1.0)
+    if (f >= 0.0)
+        PanoramaFOV = f
+    endif
+    f = Printscreen_JSON_script.GetFloatValue(jsonFilename, "PanoramaOverlap", -1.0)
+    if (f > 0.0)
+        PanoramaOverlap = f
+    endif
+    int i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaProjection", -1)
+    if (i >= 0)
+        PanoramaProjection = i
+    endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaOutputWidth", -1)
+    if (i > 0)
+        PanoramaOutputWidth = i
+    endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaPreset", -1)
+    if (i >= 0)
+        PanoramaPreset = i
+    endif
+    String t = Printscreen_JSON_script.GetStringValue(jsonFilename, "PanoramaImageType", "")
+    if (t != "")
+        PanoramaImageType = t
+    endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaKeepSources", -1)
+    if (i >= 0)
+        PanoramaKeepSources = i as bool
+    endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaEdgeFill", -1)
+    if (i >= 0)
+        PanoramaEdgeFill = i as bool
+    endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "Key_TakePanorama", -2)
+    if (i >= -1)
+        Key_TakePanorama = i
+    endif
+EndFunction
+
+Function Validate_PanoramaHorizontal()
+    if (PanoramaHorizontal < 1.0 || PanoramaHorizontal > 360.0)
+        PanoramaHorizontal = 180.0
+    endif
+EndFunction
+
+Function Validate_PanoramaVertical()
+    if (PanoramaVertical < 1.0 || PanoramaVertical > 180.0)
+        PanoramaVertical = 90.0
+    endif
+EndFunction
+
+Function Validate_PanoramaFOV()
+    if (PanoramaFOV < 0.0 || PanoramaFOV > 150.0)
+        PanoramaFOV = 0.0
+    endif
+EndFunction
+
+Function Validate_PanoramaOverlap()
+    if (PanoramaOverlap < 10.0 || PanoramaOverlap > 90.0)
+        PanoramaOverlap = 30.0
+    endif
+EndFunction
+
+Function Validate_PanoramaProjection()
+    if (PanoramaProjection < 0 || PanoramaProjection > 2)
+        PanoramaProjection = 0
+    endif
+EndFunction
+
+Function Validate_PanoramaOutputWidth()
+    if (PanoramaOutputWidth < 512 || PanoramaOutputWidth > 32768)
+        PanoramaOutputWidth = 8192
+    endif
+EndFunction
+
+Function Validate_PanoramaImageType()
+    if (PanoramaImageType != "PNG" && PanoramaImageType != "JPG" && PanoramaImageType != "TIF" && PanoramaImageType != "BMP")
+        PanoramaImageType = "PNG"
+    endif
+EndFunction
+
+Function Validate_Key_TakePanorama()
+    if (Key_TakePanorama == -1)
+        return                              ; unbound (default)
+    endif
+    if (Key_TakePanorama == Key_TakePhoto || !Printscreen_MAP_script.IsValidKeyCode(Key_TakePanorama))
+        Debug.Notification("Invalid panorama key. Panorama key unbound")
+        Key_TakePanorama = -1
+    endif
+EndFunction
 
 ; ==============================================================================
 ; CAPTURE LOGIC
@@ -699,6 +851,10 @@ EndEvent
 
 
 Event OnKeyUp(int theKey, float holdtime)
+    if (Key_TakePanorama > 0 && theKey == Key_TakePanorama)
+        _OnPanoramaKey()
+        return
+    endif
     if (theKey != Key_TakePhoto)
         return
     endif
@@ -786,6 +942,96 @@ String Function _ExtractMessage(String payload)
         return payload
     endif
     return StringUtil.Substring(payload, start, stop - start)
+EndFunction
+
+; ==============================================================================
+; PANORAMA (spec 21) - hotkey, start, completion event
+; ==============================================================================
+
+Function _RegisterPanorama()
+    if (Key_TakePanorama > 0)
+        RegisterForKey(Key_TakePanorama)
+    endif
+    RegisterForModEvent("PrintScreenPanoramaComplete", "OnPanoramaComplete")
+EndFunction
+
+; First press starts a panorama; a press while one is running cancels it.
+Function _OnPanoramaKey()
+    if (bConfigOpen || UI.IsTextInputEnabled() || Utility.IsInMenuMode())
+        return
+    endif
+    float now = Utility.GetCurrentRealTime()
+    if (now < LastPanoramaKeyTime)
+        LastPanoramaKeyTime = 0.0
+    elseif (now - LastPanoramaKeyTime < 0.75)
+        return
+    endif
+    LastPanoramaKeyTime = now
+
+    if (Printscreen_Formula_script.IsPanoramaBusy())
+        Debug.Notification("Cancelling panorama...")
+        Printscreen_Formula_script.CancelPanorama()
+        return
+    endif
+    if (IsLatentScreenshotActive || IsStartingCapture)
+        Debug.Notification("Wait for the current capture to finish")
+        return
+    endif
+    StartPanorama()
+EndFunction
+
+; Starts a panorama with the saved settings. Returns true when accepted.
+bool Function StartPanorama()
+    if (!Printscreen_Formula_script.CheckPath(Path))
+        Debug.Notification("Invalid screenshot path!")
+        return false
+    endif
+    String r = Printscreen_Formula_script.TakePanorama(Path, PanoramaImageType, JPG_Compression, PanoramaHorizontal, PanoramaVertical, PanoramaFOV, PanoramaOverlap, PanoramaProjection, PanoramaOutputWidth, PanoramaKeepSources, PanoramaEdgeFill)
+    if (StringUtil.Find(r, "Started:") == 0)
+        _PanoramaSeq = StringUtil.Substring(r, 8) as int
+        Debug.Notification("Panorama started - keep still until the camera stops")
+        return true
+    endif
+    _PanoramaSeq = 0
+    Debug.Notification("Panorama: " + r)
+    return false
+EndFunction
+
+; Completion event (Bindings.cpp / PanoramaController):
+;   numArg = seq * 10 + status   status: 0 success, 1 cancelled, 2 error, 3 success with warnings
+;   strArg = {"status","seq","message","error","path","warnings":[...],...}
+Event OnPanoramaComplete(string eventName, string strArg, float numArg, Form sender)
+    int code   = numArg as int
+    int status = code % 10
+    int seq    = code / 10
+    if (seq == 0 || seq != _PanoramaSeq)
+        Debug.Trace("PrintScreen: ignoring panorama completion #" + seq + " (waiting on #" + _PanoramaSeq + "): " + strArg)
+        return
+    endif
+    _PanoramaSeq = 0
+    String msg = _ExtractMessage(strArg)
+    if (status == 0)
+        Shots += 1
+        Debug.Notification(msg)
+    elseif (status == 3)
+        Shots += 1
+        Debug.Notification(msg + " (with warnings - see the .json)")
+    elseif (status == 1)
+        Debug.Notification("Panorama cancelled")
+    else
+        Debug.Notification("Panorama failed: " + msg)
+    endif
+    Debug.Trace("PrintScreen: panorama #" + seq + " finished: " + strArg)
+EndEvent
+
+Function UpdatePanoramaHotkey(int newKey)
+    if (Key_TakePanorama > 0)
+        UnregisterForKey(Key_TakePanorama)
+    endif
+    Key_TakePanorama = newKey
+    if (Key_TakePanorama > 0)
+        RegisterForKey(Key_TakePanorama)
+    endif
 EndFunction
 
 Function UpdateHotkey(int newKey)

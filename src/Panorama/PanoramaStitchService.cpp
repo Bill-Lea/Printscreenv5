@@ -1,0 +1,1027 @@
+#include "PCH.h"
+#include "Panorama/PanoramaStitchService.h"
+#include "Panorama/PanoramaCPUStitcher.h"
+#include "Panorama/PanoramaGPUStitcher.h"
+#include "Panorama/PanoramaImageWriter.h"
+#include "Panorama/PanoramaStitchShared.h"
+#include "Panorama/EdgeFill/PanoramaEdgeFill.h"
+#include "Panorama/EdgeFill/PanoramaEdgeFillRegions.h"
+#include "stringutils.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+#define LODEPNG_NO_COMPILE_CPP
+#include <lodepng.h>   // header has its own extern "C" guard
+
+// ============================================================
+// PanoramaStitchService — implementation (see header for the
+// pipeline). Worker-only filesystem + compute work; no engine
+// touches. Exceptions never escape the worker.
+// ============================================================
+
+namespace
+{
+    using json = nlohmann::json;
+    namespace fs = std::filesystem;
+    using Clock = std::chrono::steady_clock;
+
+    constexpr std::uint32_t kBandRows = 256;
+    constexpr double        kMiB = 1024.0 * 1024.0;
+
+    // ---------------------------------------------------------------
+    // Run state (Poll / Cancel)
+    // ---------------------------------------------------------------
+    struct RunState
+    {
+        std::mutex             mtx;
+        bool                   running{ false };
+        bool                   succeeded{ false };
+        std::string            error;
+        std::string            resultJson;
+        std::string            status;
+        double                 percent{ 0.0 };
+        CancellationToken::Ptr token;
+    };
+    RunState g_state;
+
+    void SetStatus(const std::string& a_status, double a_percent = -1.0)
+    {
+        std::lock_guard lk(g_state.mtx);
+        g_state.status = a_status;
+        if (a_percent >= 0.0)
+            g_state.percent = std::min(100.0, a_percent);
+    }
+
+    double MsSince(Clock::time_point a_t0)
+    {
+        return std::chrono::duration<double, std::milli>(Clock::now() - a_t0).count();
+    }
+
+    std::string U8(const fs::path& a_p) { return util::wstring_to_utf8(a_p.wstring()); }
+
+    // ---------------------------------------------------------------
+    // Inputs
+    // ---------------------------------------------------------------
+    struct FrameMeta
+    {
+        fs::path      png;
+        std::uint32_t w = 0, h = 0;
+        double        rot[9]{};
+        double        fx = 0, fy = 0, cx = 0, cy = 0;
+        double        hfovDeg = 0, vfovDeg = 0;
+        bool          hasPose = false;
+        double        pos[3]{};
+        double        quat[4]{};
+        bool          showMenusKnown = false;
+        bool          showMenus = false;
+    };
+
+    struct PlanInfo
+    {
+        bool   present = false;
+        double hCov = 180.0, vCov = 60.0, centerPitch = 0.0;
+        // World heading of the output centre. Plans written before the
+        // view-centred sweep have no centerYawDeg: they swept world yaw
+        // 0..hCov, so their centre is hCov/2 (resolved in ReadPlan).
+        double centerYaw = 90.0;   // = default hCov/2 when no plan file exists
+        double maxAbsPitch = 90.0, vfov = 0.0, hfov = 0.0, minOverlap = 0.0;
+        int    projection = -1;   // from the plan, if it records one
+    };
+
+    double Num(const json& a_j, const char* a_key, double a_def)
+    {
+        const auto it = a_j.find(a_key);
+        return (it != a_j.end() && it->is_number()) ? it->get<double>() : a_def;
+    }
+
+    PlanInfo ReadPlan(const fs::path& a_planPath)
+    {
+        PlanInfo p;
+        std::ifstream f(a_planPath, std::ios::binary);
+        if (!f)
+            return p;
+        const json plan = json::parse(f, nullptr, false);
+        if (plan.is_discarded())
+            return p;
+        const auto it = plan.find("input");
+        if (it == plan.end() || !it->is_object())
+            return p;
+        const json& in = *it;
+        p.present = true;
+        p.hCov = Num(in, "horizontalCoverageDeg", p.hCov);
+        p.vCov = Num(in, "verticalCoverageDeg", p.vCov);
+        p.centerPitch = Num(in, "centerPitchDeg", p.centerPitch);
+        p.centerYaw = Num(in, "centerYawDeg", p.hCov * 0.5);   // legacy plans: hCov/2
+        p.maxAbsPitch = Num(in, "maxAbsPitchDeg", p.maxAbsPitch);
+        p.vfov = Num(in, "vfovDeg", p.vfov);
+        p.hfov = Num(in, "hfovDeg", p.hfov);
+        p.minOverlap = Num(in, "minOverlap", p.minOverlap);
+        for (const json* src : { &in, &plan }) {
+            const auto pj = src->find("projection");
+            if (pj == src->end())
+                continue;
+            PanoramaShared::Projection proj{};
+            if (pj->is_string() && PanoramaShared::ParseProjection(pj->get<std::string>(), proj))
+                p.projection = static_cast<int>(proj);
+            else if (pj->is_number_integer() && pj->get<int>() >= 0 && pj->get<int>() <= 2)
+                p.projection = pj->get<int>();
+        }
+        return p;
+    }
+
+    bool ReadFrameMeta(const fs::path& a_png, FrameMeta& a_out, std::string& a_err)
+    {
+        fs::path jpath = a_png;
+        jpath.replace_extension(L".json");
+        std::ifstream jf(jpath, std::ios::binary);
+        if (!jf) { a_err = "METADATA_MISSING"; return false; }
+        const json j = json::parse(jf, nullptr, false);
+        if (j.is_discarded()) { a_err = "METADATA_INCOMPLETE"; return false; }
+        const auto intr = j.find("intrinsics");
+        const auto rm = j.find("rotationMatrix");
+        if (intr == j.end() || !intr->is_object() || rm == j.end() || !rm->is_array() ||
+            rm->size() < 9 || !j.contains("width") || !j.contains("height") ||
+            !intr->contains("fx") || !intr->contains("fy") ||
+            !intr->contains("cx") || !intr->contains("cy")) {
+            a_err = "METADATA_INCOMPLETE";
+            return false;
+        }
+        a_out.png = a_png;
+        a_out.w = j["width"].get<std::uint32_t>();
+        a_out.h = j["height"].get<std::uint32_t>();
+        for (int k = 0; k < 9; ++k)
+            a_out.rot[k] = (*rm)[k].get<double>();
+        a_out.fx = (*intr)["fx"].get<double>();
+        a_out.fy = (*intr)["fy"].get<double>();
+        a_out.cx = (*intr)["cx"].get<double>();
+        a_out.cy = (*intr)["cy"].get<double>();
+        a_out.hfovDeg = Num(j, "hfovDeg", 0.0);
+        a_out.vfovDeg = Num(j, "vfovDeg", 0.0);
+        const auto cp = j.find("cameraPos");
+        const auto q = j.find("quaternion");
+        if (cp != j.end() && cp->is_array() && cp->size() >= 3 && q != j.end() && q->is_array() &&
+            q->size() >= 4) {
+            a_out.hasPose = true;
+            for (int k = 0; k < 3; ++k) a_out.pos[k] = (*cp)[k].get<double>();
+            for (int k = 0; k < 4; ++k) a_out.quat[k] = (*q)[k].get<double>();
+        }
+        const auto sm = j.find("showMenus");
+        if (sm != j.end() && sm->is_boolean()) {
+            a_out.showMenusKnown = true;
+            a_out.showMenus = sm->get<bool>();
+        }
+        return true;
+    }
+
+    // Decode a PNG to BGRA (the stitcher's source layout).
+    bool LoadPngBGRA(const fs::path& a_path, std::vector<std::uint8_t>& a_bgra,
+                     std::uint32_t& a_w, std::uint32_t& a_h, std::string& a_err)
+    {
+        const std::string path8 = U8(a_path);
+        unsigned char* rgba = nullptr;
+        unsigned w = 0, h = 0;
+        const unsigned err = lodepng_decode32_file(&rgba, &w, &h, path8.c_str());
+        if (err || !rgba) {
+            a_err = std::string("PNG decode failed: ") + lodepng_error_text(err);
+            if (rgba) free(rgba);
+            return false;
+        }
+        const std::size_t n = static_cast<std::size_t>(w) * h;
+        a_bgra.resize(n * 4);
+        for (std::size_t p = 0; p < n; ++p) {
+            a_bgra[p * 4 + 0] = rgba[p * 4 + 2];
+            a_bgra[p * 4 + 1] = rgba[p * 4 + 1];
+            a_bgra[p * 4 + 2] = rgba[p * 4 + 0];
+            a_bgra[p * 4 + 3] = rgba[p * 4 + 3];
+        }
+        free(rgba);
+        a_w = w;
+        a_h = h;
+        return true;
+    }
+
+    bool WriteWholeImage(const fs::path& a_path, const std::uint8_t* a_px, std::uint32_t a_w,
+                         std::uint32_t a_h, PanoramaImageWriter::Format a_fmt, std::string& a_err,
+                         PanoramaImageWriter::Container a_container = PanoramaImageWriter::Container::Png,
+                         float a_quality = 0.95f)
+    {
+        PanoramaImageWriter wr;
+        const bool gray = a_fmt == PanoramaImageWriter::Format::Gray8;
+        if (!wr.Open(a_path.wstring(), a_w, a_h, gray ? PanoramaImageWriter::Container::Png : a_container,
+                     gray, a_quality, a_err))
+            return false;
+        const std::uint32_t bpp = gray ? 1u : 4u;
+        const std::size_t stride = static_cast<std::size_t>(a_w) * bpp;
+        for (std::uint32_t y = 0; y < a_h; y += kBandRows) {
+            const std::uint32_t rows = std::min(kBandRows, a_h - y);
+            if (!wr.WriteRows(a_px + stride * y, rows, static_cast<std::uint32_t>(stride), a_err))
+                return false;
+        }
+        return wr.Commit(a_err);
+    }
+
+    std::uint64_t AvailablePhysicalBytes()
+    {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        return GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys : 0;
+    }
+
+    unsigned ThreadBudget(std::uint32_t a_opt)
+    {
+        if (a_opt)
+            return a_opt;
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        return std::clamp(hw / 2, 1u, 6u);
+    }
+
+    // ---------------------------------------------------------------
+    // Uncovered-pixel classification (§14.2.5.2)
+    // ---------------------------------------------------------------
+    struct CoverageStats
+    {
+        std::uint64_t uncovered = 0;
+        std::uint64_t expectedFootprint = 0;   // outside the planned angular footprint
+        std::uint64_t expectedPole = 0;        // beyond the camera pitch reach
+        std::uint64_t unexpected = 0;
+        int bx0 = INT_MAX, by0 = INT_MAX, bx1 = -1, by1 = -1;
+
+        std::uint64_t Expected() const { return expectedFootprint + expectedPole; }
+    };
+
+    class Classifier
+    {
+    public:
+        Classifier(const PanoramaShared::Domain& a_dom, double a_reachLatDeg)
+            : m_dom(a_dom), m_reach(a_reachLatDeg) {}
+
+        void Band(std::uint32_t a_y0, std::uint32_t a_rows, const std::uint8_t* a_cov,
+                  CoverageStats& a_s) const
+        {
+            using PanoramaShared::kD2R;
+            const std::uint32_t W = m_dom.width;
+            for (std::uint32_t r = 0; r < a_rows; ++r) {
+                const std::uint8_t* row = a_cov + static_cast<std::size_t>(r) * W;
+                const std::uint32_t y = a_y0 + r;
+                for (std::uint32_t x = 0; x < W; ++x) {
+                    if (row[x])
+                        continue;
+                    ++a_s.uncovered;
+                    a_s.bx0 = std::min(a_s.bx0, static_cast<int>(x));
+                    a_s.bx1 = std::max(a_s.bx1, static_cast<int>(x));
+                    a_s.by0 = std::min(a_s.by0, static_cast<int>(y));
+                    a_s.by1 = std::max(a_s.by1, static_cast<int>(y));
+
+                    double d[3];
+                    PanoramaShared::PixelToDirection(x, y, m_dom, d);
+                    const double lat = std::asin(std::clamp(d[2], -1.0, 1.0)) / kD2R;
+                    double lonRel = std::atan2(d[0], d[1]) / kD2R - m_dom.yawCenterDeg;
+                    while (lonRel > 180.0) lonRel -= 360.0;
+                    while (lonRel < -180.0) lonRel += 360.0;
+                    const double latRel = lat - m_dom.centerPitchDeg;
+                    const bool outside =
+                        (m_dom.hCov < 359.99 && std::abs(lonRel) > m_dom.hCov * 0.5 + 0.05) ||
+                        std::abs(latRel) > m_dom.vCov * 0.5 + 0.05;
+                    if (outside)
+                        ++a_s.expectedFootprint;
+                    else if (std::abs(lat) > m_reach)
+                        ++a_s.expectedPole;
+                    else
+                        ++a_s.unexpected;
+                }
+            }
+        }
+
+    private:
+        PanoramaShared::Domain m_dom;
+        double                 m_reach;
+    };
+
+    // ---------------------------------------------------------------
+    // One stitch attempt (either backend), same sink contract.
+    // ---------------------------------------------------------------
+    struct Attempt
+    {
+        bool          success = false;
+        std::string   error, detail, adapter;
+        std::uint64_t uncovered = 0;
+        double        timeMs = 0.0;
+        std::uint32_t dispatches = 0;
+    };
+}
+
+bool PanoramaStitchService::Start(const std::wstring& a_basePath, std::uint32_t a_outputWidth,
+                                  bool a_overwrite, CancellationToken::Ptr a_token)
+{
+    Options o;
+    o.outputWidth = a_outputWidth;
+    o.overwrite = a_overwrite;
+    return Start(a_basePath, o, std::move(a_token));
+}
+
+bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options& a_opt,
+                                  CancellationToken::Ptr a_token)
+{
+    if (!a_token)
+        a_token = std::make_shared<CancellationToken>();
+    {
+        std::lock_guard lk(g_state.mtx);
+        if (g_state.running)
+            return false;
+        g_state.running = true;
+        g_state.succeeded = false;
+        g_state.error.clear();
+        g_state.resultJson.clear();
+        g_state.status = "Starting";
+        g_state.percent = 0.0;
+        g_state.token = a_token;
+    }
+
+    std::thread([basePath = a_basePath, opt = a_opt, token = a_token]() {
+        const auto tStart = Clock::now();
+        const fs::path base(basePath);
+        const fs::path srcDir = base / L"Source";
+        const fs::path diag = base / L"Diagnostics";
+        PanoramaImageWriter::Container container = PanoramaImageWriter::Container::Png;
+        const bool formatOk = PanoramaImageWriter::ParseContainer(opt.imageType, container);
+        const std::wstring stem = opt.outputStem.empty() ? std::wstring(L"Pano") : opt.outputStem;
+        const fs::path panoPath = base / (stem + PanoramaImageWriter::Extension(container));
+        const fs::path metaPath = base / (stem + L".json");
+
+        json report;
+        json warnings = json::array();
+        report["succeeded"] = false;
+        report["panoPath"] = U8(panoPath);
+        auto warn = [&](const std::string& a_code, const std::string& a_text) {
+            warnings.push_back({ { "code", a_code }, { "message", a_text } });
+            logger::warn("PanoramaStitch: {}: {}", a_code, a_text);
+        };
+        // The stitch report is returned to the caller (PanoramaController reads
+        // it from Poll()); it is no longer written to Diagnostics\PanoStitch.json.
+        auto writeReport = [&]() {
+            report["warnings"] = warnings;
+            report["timings"]["totalMs"] = MsSince(tStart);
+            return report.dump(-1, ' ', false, json::error_handler_t::replace);
+        };
+        auto finish = [&](bool a_ok, const std::string& a_err) {
+            report["succeeded"] = a_ok;
+            if (!a_ok)
+                report["error"] = a_err;
+            std::string js;
+            try {
+                js = writeReport();
+            } catch (...) {
+            }
+            if (a_ok)
+                logger::info("PanoramaStitch: succeeded -> {}", U8(panoPath));
+            else
+                logger::error("PanoramaStitch: failed: {}", a_err);
+            std::lock_guard lk(g_state.mtx);
+            g_state.running = false;
+            g_state.succeeded = a_ok;
+            g_state.error = a_ok ? std::string() : a_err;
+            g_state.resultJson = js;
+            g_state.status = a_ok ? "Done" : ("Failed: " + a_err);
+            if (a_ok)
+                g_state.percent = 100.0;
+            g_state.token.reset();
+        };
+        auto isCancelled = [token]() { return token && token->IsCancelled(); };
+
+        try {
+            // ================= 1. Plan, metadata, domain =================
+            SetStatus("Reading scan plan and frame metadata", 0.0);
+            if (!fs::is_directory(srcDir)) { finish(false, "SOURCE_DIR_MISSING"); return; }
+            if (!formatOk) {
+                report["imageType"] = opt.imageType;
+                finish(false, "UNSUPPORTED_IMAGE_FORMAT");
+                return;
+            }
+            if (fs::exists(panoPath) && !opt.overwrite) { finish(false, "OUTPUT_EXISTS"); return; }
+
+            const PlanInfo plan = ReadPlan(diag / L"ScanPlan.json");
+            if (!plan.present)
+                warn("PLAN_MISSING", "ScanPlan.json not found or unreadable; using 180x60 defaults");
+
+            std::vector<fs::path> pngs;
+            for (const auto& e : fs::directory_iterator(srcDir))
+                if (e.is_regular_file() && e.path().extension() == L".png")
+                    pngs.push_back(e.path());
+            std::sort(pngs.begin(), pngs.end());
+            if (pngs.empty()) { finish(false, "NO_SOURCES"); return; }
+
+            std::vector<FrameMeta> metas(pngs.size());
+            for (std::size_t i = 0; i < pngs.size(); ++i) {
+                std::string err;
+                if (!ReadFrameMeta(pngs[i], metas[i], err)) {
+                    report["failedFrame"] = U8(pngs[i]);
+                    finish(false, err);
+                    return;
+                }
+            }
+
+            PanoramaShared::Domain dom;
+            dom.hCov = plan.hCov;
+            dom.vCov = plan.vCov;
+            dom.yawCenterDeg = plan.centerYaw;   // world heading the sweep was centred on
+            dom.centerPitchDeg = plan.centerPitch;
+            int proj = opt.projection >= 0 ? opt.projection : plan.projection;
+            if (proj < 0 || proj > 2)
+                proj = 0;
+            dom.projection = static_cast<PanoramaShared::Projection>(proj);
+            report["projection"] = PanoramaShared::ProjectionName(dom.projection);
+            report["domain"] = { { "horizontalCoverageDeg", dom.hCov },
+                                 { "verticalCoverageDeg", dom.vCov },
+                                 { "yawCenterDeg", dom.yawCenterDeg },
+                                 { "centerPitchDeg", dom.centerPitchDeg } };
+            {
+                std::string derr;
+                if (!PanoramaShared::ValidateDomain(dom.projection, dom.hCov, dom.vCov, derr)) {
+                    report["domainError"] = std::string(PanoramaShared::ProjectionName(dom.projection)) +
+                        " cannot represent " + std::to_string(dom.hCov) + " x " +
+                        std::to_string(dom.vCov) + " degrees (rectilinear needs < 180 on both axes, "
+                        "cylindrical < 180 vertically)";
+                    finish(false, derr);
+                    return;
+                }
+            }
+            dom.width = opt.outputWidth ? opt.outputWidth : 8192u;
+            dom.height = PanoramaShared::DeriveOutputHeight(dom.projection, dom.hCov, dom.vCov, dom.width);
+            if (dom.height == 0 || dom.width > 65535 || dom.height > 65535) {
+                finish(false, "INVALID_OUTPUT_SIZE");
+                return;
+            }
+            const std::uint32_t W = dom.width, H = dom.height;
+            const std::uint64_t outPx = static_cast<std::uint64_t>(W) * H;
+            report["width"] = W;
+            report["height"] = H;
+            report["frames"] = metas.size();
+
+            // ---- §17 resolution: output vs source angular density ----
+            {
+                double fxSum = 0.0;
+                for (const auto& m : metas) fxSum += m.fx;
+                const double srcPxPerDeg = (fxSum / metas.size()) * PanoramaShared::kD2R;
+                double outPxPerDeg = W / dom.hCov;
+                if (dom.projection == PanoramaShared::Projection::Rectilinear)
+                    outPxPerDeg = (W / (2.0 * std::tan(dom.hCov * 0.5 * PanoramaShared::kD2R))) *
+                                  PanoramaShared::kD2R;
+                const double ratio = outPxPerDeg / std::max(1e-9, srcPxPerDeg);
+                report["resolution"] = { { "sourcePxPerDeg", srcPxPerDeg },
+                                         { "outputPxPerDeg", outPxPerDeg },
+                                         { "outputToSourceRatio", ratio } };
+                if (ratio > 1.25)
+                    warn("OUTPUT_EXCEEDS_SOURCE_RESOLUTION",
+                         "output samples " + std::to_string(ratio) +
+                         "x the source angular density; the extra pixels add no captured detail (spec 17)");
+            }
+
+            // ================= 2. Memory estimate (§18) =================
+            std::uint64_t srcBytes = 0, maxFrame = 0;
+            for (const auto& m : metas) {
+                const std::uint64_t px = static_cast<std::uint64_t>(m.w) * m.h;
+                srcBytes += px * 4;
+                maxFrame = std::max(maxFrame, px);
+            }
+            srcBytes += maxFrame * (4 + 1 + 1);   // decode temp + overlay mask + id map
+            const std::uint64_t bandBytes = static_cast<std::uint64_t>(W) * kBandRows * 5 * 2;
+            const std::uint64_t wholeBytes = outPx * 5;       // BGRA + coverage
+            const std::uint64_t fillMaskBytes = outPx;        // EdgeFillMask
+            const std::uint64_t avail = AvailablePhysicalBytes();
+            std::uint64_t limit = static_cast<std::uint64_t>(opt.memoryLimitMB) * 1024ull * 1024ull;
+            if (limit == 0) {
+                limit = avail ? static_cast<std::uint64_t>(avail * 0.6) : (4ull << 30);
+                limit = std::clamp<std::uint64_t>(limit, 1ull << 30, 16ull << 30);
+            }
+            const std::uint64_t streamPeak = srcBytes + bandBytes;
+            const std::uint64_t wholePeak = std::max<std::uint64_t>(srcBytes + wholeBytes + bandBytes,
+                                                     wholeBytes + fillMaskBytes + (64ull << 20));
+            const bool fillAvailable = PanoramaEdgeFill::Available();
+            bool wholeMode = false;
+            std::string fillSkipCode, fillSkipText;
+            if (opt.edgeFill) {
+                if (!fillAvailable) {
+                    fillSkipCode = "EDGE_FILL_FAILED";
+                    fillSkipText = "edge fill unavailable: plugin built without OpenCV (spec 2.2)";
+                } else if (wholePeak > limit) {
+                    fillSkipCode = "EDGE_FILL_MEMORY_LIMIT";
+                    fillSkipText = "edge fill needs the whole " + std::to_string(W) + "x" +
+                                   std::to_string(H) + " panorama in memory (~" +
+                                   std::to_string(static_cast<int>(wholePeak / kMiB)) +
+                                   " MiB) which exceeds the limit (" +
+                                   std::to_string(static_cast<int>(limit / kMiB)) +
+                                   " MiB); panorama written unfilled";
+                } else {
+                    wholeMode = true;
+                }
+            }
+            report["memory"] = { { "limitMB", limit / kMiB },
+                                 { "availablePhysicalMB", avail / kMiB },
+                                 { "sourcesMB", srcBytes / kMiB },
+                                 { "estimatedPeakMB", (wholeMode ? wholePeak : streamPeak) / kMiB },
+                                 { "mode", wholeMode ? "whole" : "streamed" } };
+            if (streamPeak > limit) {
+                report["memory"]["requiredMB"] = streamPeak / kMiB;
+                finish(false, "MEMORY_LIMIT_EXCEEDED");
+                return;
+            }
+            logger::info("PanoramaStitch: {} frames -> {}x{} {} ({} mode, est. peak {} MiB, limit {} MiB)",
+                         metas.size(), W, H, PanoramaShared::ProjectionName(dom.projection),
+                         wholeMode ? "whole" : "streamed",
+                         static_cast<int>((wholeMode ? wholePeak : streamPeak) / kMiB),
+                         static_cast<int>(limit / kMiB));
+
+            // ================= 3. Decode + shared pre-stage =================
+            const auto tLoad = Clock::now();
+            std::vector<std::vector<std::uint8_t>> owned(metas.size());
+            std::vector<PanoramaShared::SourceFrame> frames(metas.size());
+            for (std::size_t i = 0; i < metas.size(); ++i) {
+                if (isCancelled()) { finish(false, "CANCELLED"); return; }
+                SetStatus("Loading frame " + std::to_string(i + 1) + "/" + std::to_string(metas.size()),
+                          15.0 * i / metas.size());
+                std::uint32_t w = 0, h = 0;
+                std::string err;
+                if (!LoadPngBGRA(metas[i].png, owned[i], w, h, err)) {
+                    report["failedFrame"] = U8(metas[i].png);
+                    report["decodeError"] = err;
+                    finish(false, "SOURCE_DECODE_FAILED");
+                    return;
+                }
+                if (w != metas[i].w || h != metas[i].h) {
+                    report["failedFrame"] = U8(metas[i].png);
+                    finish(false, "SOURCE_SIZE_MISMATCH");
+                    return;
+                }
+                auto& f = frames[i];
+                f.width = w;
+                f.height = h;
+                std::copy(std::begin(metas[i].rot), std::end(metas[i].rot), f.rotation);
+                f.fx = metas[i].fx; f.fy = metas[i].fy;
+                f.cx = metas[i].cx; f.cy = metas[i].cy;
+                f.bgra = owned[i].data();
+            }
+            report["timings"]["loadMs"] = MsSince(tLoad);
+
+            SetStatus("Preparing sources (overlay mask, exposure gains)", 15.0);
+            const auto tPrep = Clock::now();
+            auto prepared = std::make_unique<PanoramaShared::PreparedSources>();
+            {
+                std::string err;
+                if (!PanoramaShared::PrepareSources(frames, 0.25, true, dom, *prepared, err, isCancelled)) {
+                    finish(false, err);
+                    return;
+                }
+            }
+            report["timings"]["prepareMs"] = MsSince(tPrep);
+            report["frameGains"] = prepared->gains;
+            report["overlayMaskedPixels"] = prepared->overlayMaskedPixels;
+            const std::uint64_t overlayMasked = prepared->overlayMaskedPixels;
+            if (prepared->overlayMaskedPixels > 0)
+                warn("STATIC_OVERLAY_MASKED",
+                     std::to_string(prepared->overlayMaskedPixels) +
+                     " source pixels were identical in every frame and were ignored (overlay on "
+                     "top of the game, spec 12.4.5)");
+
+            // ================= 4. Stitch (backend + fallback) =================
+            double reach = 90.0;
+            if (plan.present && plan.vfov > 0.0)
+                reach = std::min(90.0, plan.maxAbsPitch + plan.vfov * 0.5);
+            const Classifier classifier(dom, reach);
+            CoverageStats stats;
+
+            std::vector<std::uint8_t> wholeBGRA, wholeCov;
+            std::unique_ptr<PanoramaImageWriter> panoWriter;
+            std::string sinkErr;
+            std::atomic<bool> stitchingGpu{ false };
+
+            auto sink = [&](std::uint32_t y0, std::uint32_t rows, const std::uint8_t* b,
+                            const std::uint8_t* c) -> bool {
+                classifier.Band(y0, rows, c, stats);
+                if (wholeMode) {
+                    std::memcpy(wholeBGRA.data() + static_cast<std::size_t>(y0) * W * 4, b,
+                                static_cast<std::size_t>(rows) * W * 4);
+                    std::memcpy(wholeCov.data() + static_cast<std::size_t>(y0) * W, c,
+                                static_cast<std::size_t>(rows) * W);
+                    return true;
+                }
+                return panoWriter->WriteRows(b, rows, W * 4, sinkErr);
+            };
+            auto progress = [&](double f) {
+                SetStatus(std::string("Stitching (") + (stitchingGpu ? "GPU" : "CPU") + ") " +
+                          std::to_string(static_cast<int>(f * 100.0)) + "%",
+                          20.0 + f * (wholeMode ? 55.0 : 75.0));
+            };
+            // Fresh outputs per attempt (a failed GPU attempt may have
+            // written some rows already).
+            auto beginAttempt = [&]() -> bool {
+                stats = CoverageStats{};
+                if (wholeMode) {
+                    wholeBGRA.assign(outPx * 4, 0);
+                    wholeCov.assign(outPx, 0);
+                    return true;
+                }
+                panoWriter = std::make_unique<PanoramaImageWriter>();
+                if (!panoWriter->Open(panoPath.wstring(), W, H, container, false, opt.jpgQuality, sinkErr))
+                    return false;
+                return true;
+            };
+            auto abortAttempt = [&]() {
+                if (panoWriter) panoWriter->Abort();
+            };
+
+            const unsigned threads = ThreadBudget(opt.threadBudget);
+            auto runGpu = [&]() {
+                Attempt a;
+                PanoramaGPUStitcher::Input gin;
+                gin.horizontalCoverageDeg = dom.hCov;
+                gin.verticalCoverageDeg = dom.vCov;
+                gin.yawCenterDeg = dom.yawCenterDeg;
+                gin.centerPitchDeg = dom.centerPitchDeg;
+                gin.outputWidth = W;
+                gin.outputHeight = H;
+                gin.projection = dom.projection;
+                gin.bandRows = kBandRows;
+                gin.prepared = prepared.get();
+                gin.isCancelled = isCancelled;
+                gin.progress = progress;
+                stitchingGpu = true;
+                const auto r = PanoramaGPUStitcher::Stitch(gin, sink);
+                a.success = r.success;
+                a.error = r.error;
+                a.detail = r.detail;
+                a.adapter = r.adapterName;
+                a.uncovered = r.uncoveredPixels;
+                a.timeMs = r.processingTimeMs;
+                a.dispatches = r.dispatches;
+                return a;
+            };
+            auto runCpu = [&]() {
+                Attempt a;
+                PanoramaCPUStitcher::Input cin;
+                cin.horizontalCoverageDeg = dom.hCov;
+                cin.verticalCoverageDeg = dom.vCov;
+                cin.yawCenterDeg = dom.yawCenterDeg;
+                cin.centerPitchDeg = dom.centerPitchDeg;
+                cin.outputWidth = W;
+                cin.outputHeight = H;
+                cin.projection = dom.projection;
+                cin.bandRows = kBandRows;
+                cin.threadBudget = threads;
+                cin.prepared = prepared.get();
+                cin.isCancelled = isCancelled;
+                cin.progress = progress;
+                stitchingGpu = false;
+                const auto r = PanoramaCPUStitcher::Stitch(cin, sink);
+                a.success = r.success;
+                a.error = r.error;
+                a.uncovered = r.uncoveredPixels;
+                a.timeMs = r.processingTimeMs;
+                return a;
+            };
+
+            Attempt used;
+            std::string backendName;
+            const bool tryGpu = opt.backend != Backend::CPU;
+            if (tryGpu) {
+                if (!beginAttempt()) {
+                    report["writeError"] = sinkErr;
+                    finish(false, "OUTPUT_WRITE_FAILED");
+                    return;
+                }
+                used = runGpu();
+                backendName = "gpu";
+                if (!used.success) {
+                    abortAttempt();
+                    if (used.error == "CANCELLED") { finish(false, "CANCELLED"); return; }
+                    if (used.error == "SINK_ABORTED") {
+                        report["writeError"] = sinkErr;
+                        finish(false, "OUTPUT_WRITE_FAILED");
+                        return;
+                    }
+                    report["gpuFailure"] = { { "error", used.error }, { "detail", used.detail } };
+                    if (opt.backend == Backend::GPU) {
+                        finish(false, used.error.empty() ? "GPU_PROCESSING_FAILED" : used.error);
+                        return;
+                    }
+                    // §16.3: log the failure and fall back to the CPU reference.
+                    warn("GPU_FALLBACK", "GPU stitch failed (" + used.error + ": " + used.detail +
+                                         "); falling back to the CPU backend");
+                }
+            }
+            if (!tryGpu || !used.success) {
+                if (!beginAttempt()) {
+                    report["writeError"] = sinkErr;
+                    finish(false, "OUTPUT_WRITE_FAILED");
+                    return;
+                }
+                used = runCpu();
+                backendName = tryGpu ? "cpu (gpu fallback)" : "cpu";
+                if (!used.success) {
+                    abortAttempt();
+                    if (used.error == "SINK_ABORTED") {
+                        report["writeError"] = sinkErr;
+                        finish(false, "OUTPUT_WRITE_FAILED");
+                        return;
+                    }
+                    finish(false, used.error.empty() ? "STITCH_FAILED" : used.error);
+                    return;
+                }
+            }
+            report["backend"] = backendName;
+            if (!used.adapter.empty())
+                report["gpuAdapter"] = used.adapter;
+            if (used.dispatches)
+                report["gpuDispatches"] = used.dispatches;
+            report["timings"]["stitchMs"] = used.timeMs;
+
+            // Sources are no longer needed: release before edge fill (§18).
+            prepared.reset();
+            for (auto& v : owned) { std::vector<std::uint8_t>().swap(v); }
+            frames.clear();
+
+            // Streamed outputs are complete once the last band is written.
+            const auto tEnc = Clock::now();
+            if (!wholeMode) {
+                SetStatus("Finishing " + U8(panoPath.filename()), 95.0);
+                if (!panoWriter->Commit(sinkErr)) {
+                    report["writeError"] = sinkErr;
+                    finish(false, "OUTPUT_WRITE_FAILED");
+                    return;
+                }
+            }
+
+            // ================= 5. Coverage report (§14.2.5.1-2) =================
+            {
+                json cov;
+                cov["uncoveredPixels"] = stats.uncovered;
+                cov["uncoveredPercent"] = 100.0 * double(stats.uncovered) / double(outPx);
+                cov["expectedPixels"] = stats.Expected();
+                cov["expectedOutsideFootprint"] = stats.expectedFootprint;
+                cov["expectedBeyondPitchReach"] = stats.expectedPole;
+                cov["unexpectedPixels"] = stats.unexpected;
+                if (stats.uncovered)
+                    cov["boundingBox"] = { stats.bx0, stats.by0, stats.bx1, stats.by1 };
+                if (stats.unexpected) {
+                    cov["probableCause"] = overlayMasked > 0
+                        ? "static overlay masked in every frame (a window or overlay on top of the game, spec 12.4.5)"
+                        : "gap between captured frames (planning, capture or calibration problem)";
+                    warn("UNEXPECTED_UNCOVERED",
+                         std::to_string(stats.unexpected) + " uncovered output pixels are not explained "
+                         "by the plan; probable cause: " + cov["probableCause"].get<std::string>());
+                }
+                if (wholeMode && stats.uncovered) {
+                    const bool wrap = dom.hCov >= 359.99 &&
+                                      dom.projection != PanoramaShared::Projection::Rectilinear;
+                    auto regs = PanoramaEdgeFill::detail::FindGapRegions(wholeCov.data(), W, H, wrap, 0);
+                    json rj = json::array();
+                    for (std::size_t i = 0; i < regs.size() && i < 32; ++i)
+                        rj.push_back({ regs[i].x0, regs[i].y0, regs[i].x1, regs[i].y1 });
+                    cov["regions"] = rj;
+                    cov["regionCount"] = regs.size();
+                }
+                report["coverage"] = cov;
+                logger::info("PanoramaStitch: uncovered {} px ({:.4f}%), expected {}, unexpected {}",
+                             stats.uncovered, 100.0 * double(stats.uncovered) / double(outPx),
+                             stats.Expected(), stats.unexpected);
+            }
+
+            // ================= 6. Edge fill (§14.2) =================
+            json ef;
+            ef["requested"] = opt.edgeFill;
+            ef["applied"] = false;
+            std::uint64_t filledPx = 0;
+            if (!opt.edgeFill) {
+                ef["success"] = true;   // §14.2.1: not requested, no processing
+            } else if (!wholeMode) {
+                ef["success"] = false;
+                ef["message"] = fillSkipText;
+                warn(fillSkipCode, fillSkipText);
+            } else {
+                const auto tFill = Clock::now();
+                PanoramaEdgeFill::Request rq;
+                rq.domain = dom;
+                rq.fillMode = opt.edgeFillMode;
+                rq.maxUncoveredPercent = opt.edgeFillMaxPercent;
+                const std::uint64_t used0 = wholeBytes + fillMaskBytes;
+                rq.memoryLimitBytes = limit > used0 + (64ull << 20) ? limit - used0 : (64ull << 20);
+                rq.threadBudget = static_cast<int>(threads);
+                rq.isCancelled = isCancelled;
+                rq.progress = [&](const std::string& m) {
+                    SetStatus(m, 80.0);
+                    logger::info("PanoramaStitch: {}", m);
+                };
+                SetStatus("[EdgeFill] starting", 78.0);
+                auto fr = PanoramaEdgeFill::Apply(wholeBGRA, wholeCov, W, H, rq);
+                if (fr.cancelled) { finish(false, "CANCELLED"); return; }
+                ef["success"] = fr.success;
+                ef["applied"] = fr.success && fr.filled;
+                ef["message"] = fr.message;
+                ef["uncoveredPixels"] = fr.uncoveredPixels;
+                ef["uncoveredPercent"] = fr.uncoveredPercent;
+                ef["filledPixels"] = fr.filledPixels;
+                ef["fillRatio"] = fr.fillRatio;
+                ef["polarFilledPixels"] = fr.polarFilledPixels;
+                ef["regionsProcessed"] = fr.regionsProcessed;
+                ef["usedRegionOfInterest"] = fr.usedRegionOfInterest;
+                ef["processingTimeMs"] = fr.processingTimeMs;
+                ef["maxPercent"] = opt.edgeFillMaxPercent;
+                ef["mode"] = opt.edgeFillMode;
+                for (const auto& w : fr.warnings) {
+                    const auto colon = w.find(':');
+                    warn(colon == std::string::npos ? w : w.substr(0, colon), w);
+                }
+                if (fr.success && fr.filled) {
+                    filledPx = fr.filledPixels;
+                    logger::info("PanoramaStitch: [EdgeFill] applied: {} px", fr.filledPixels);
+                } else if (fr.success) {
+                    logger::info("PanoramaStitch: [EdgeFill] {}", fr.message);
+                } else {
+                    logger::warn("PanoramaStitch: [EdgeFill] Failed: {}", fr.message);
+                }
+                report["timings"]["edgeFillMs"] = MsSince(tFill);
+            }
+            report["edgeFill"] = ef;
+
+            // ================= 7. Encode (whole mode) =================
+            if (wholeMode) {
+                SetStatus("Encoding " + U8(panoPath.filename()), 92.0);
+                std::string werr;
+                if (!WriteWholeImage(panoPath, wholeBGRA.data(), W, H,
+                                     PanoramaImageWriter::Format::BGRA32, werr, container,
+                                     opt.jpgQuality)) {
+                    report["writeError"] = werr;
+                    finish(false, "OUTPUT_WRITE_FAILED");
+                    return;
+                }
+            }
+            report["timings"]["encodeMs"] = MsSince(tEnc);
+
+            // ================= 8. Coverage verdict (§14.2.5.5) =================
+            const std::uint64_t remaining = stats.uncovered > filledPx ? stats.uncovered - filledPx : 0;
+            report["remainingUncoveredPixels"] = remaining;
+            report["imageType"] = util::wstring_to_utf8(std::wstring(PanoramaImageWriter::Extension(container) + 1));
+            report["imagePath"] = U8(panoPath);
+            report["metadataPath"] = U8(metaPath);
+            if (remaining > 0 && !PanoramaImageWriter::HasAlpha(container))
+                warn("COVERAGE_LOST_IN_FORMAT",
+                     std::to_string(remaining) + " uncovered pixels are written black: " +
+                     report["imageType"].get<std::string>() +
+                     " has no alpha channel (spec 22); use png or tif to keep coverage");
+
+            // ---- §24 metadata next to the image (schemaVersion 1.0) ----
+            auto writeMetadata = [&]() {
+                json m;
+                m["schemaVersion"] = "1.0";
+                m["generator"] = "PrintscreenV5";
+                m["image"] = U8(panoPath.filename());
+                const double latMax = dom.centerPitchDeg + dom.vCov * 0.5;
+                m["panorama"] = {
+                    { "projection", PanoramaShared::ProjectionName(dom.projection) },
+                    { "width", W }, { "height", H },
+                    { "horizontalCoverageDegrees", dom.hCov },
+                    { "verticalCoverageDegrees", dom.vCov },
+                    { "longitudeMinDegrees", -dom.hCov * 0.5 },
+                    { "longitudeMaxDegrees", dom.hCov * 0.5 },
+                    { "latitudeMinDegrees", latMax - dom.vCov },
+                    { "latitudeMaxDegrees", latMax },
+                    { "centerYawDegrees", dom.yawCenterDeg },
+                    { "centerPitchDegrees", dom.centerPitchDeg },
+                    { "coordinateConvention",
+                      "longitude relative to the panorama centre (0 = image centre = the camera "
+                      "heading when the capture started); centerYawDegrees is that heading in world "
+                      "yaw, clockwise; latitude up-positive" },
+                    { "alphaMeansCoverage", PanoramaImageWriter::HasAlpha(container) }
+                };
+                const FrameMeta& f0 = metas.front();
+                json cap = {
+                    { "sourceImageCount", metas.size() },
+                    { "sourceWidth", f0.w }, { "sourceHeight", f0.h },
+                    { "requestedCameraFOV", opt.requestedCameraFOV },
+                    { "effectiveHorizontalFOV", f0.hfovDeg > 0 ? f0.hfovDeg : plan.hfov },
+                    { "effectiveVerticalFOV", f0.vfovDeg > 0 ? f0.vfovDeg : plan.vfov },
+                    { "minimumOverlap", plan.minOverlap },
+                    { "simulationFrozen", true },
+                    { "fixedOpticalCenter", true }
+                };
+                if (f0.hasPose)
+                    cap["cameraPosition"] = { f0.pos[0], f0.pos[1], f0.pos[2] };
+                m["capture"] = cap;
+                json ori = { { "reference", "initialCamera" }, { "quaternionOrder", "xyzw" } };
+                if (f0.hasPose)
+                    ori["firstFrameQuaternion"] = { f0.quat[0], f0.quat[1], f0.quat[2], f0.quat[3] };
+                m["orientation"] = ori;
+                bool allHidden = true, known = true;
+                for (const auto& fm : metas) {
+                    known = known && fm.showMenusKnown;
+                    allHidden = allHidden && fm.showMenusKnown && !fm.showMenus;
+                }
+                m["ui"] = { { "hudSuppressed", true }, { "mechanism", "showMenus" },
+                            { "allFramesVerifiedHidden", known && allHidden } };
+                const json& cv = report["coverage"];
+                m["processing"] = {
+                    { "backend", report.value("backend", std::string()) },
+                    { "blending", "feather (linear light)" },
+                    { "uncoveredPixelCount", cv.value("uncoveredPixels", 0ull) },
+                    { "uncoveredPercent", cv.value("uncoveredPercent", 0.0) },
+                    { "uncoveredExpectedPixelCount", cv.value("expectedPixels", 0ull) },
+                    { "uncoveredUnexpectedPixelCount", cv.value("unexpectedPixels", 0ull) },
+                    { "remainingUncoveredPixelCount", remaining },
+                    { "durationsMs", report.value("timings", json::object()) }
+                };
+                static const char* kModes[] = { "NONE", "SEAMLESS_ONLY", "INPAINT_ONLY", "HYBRID", "PATCHMATCH" };
+                json e = report.value("edgeFill", json::object());
+                const int mode = std::clamp(opt.edgeFillMode, 0, 4);
+                m["edgeFill"] = {
+                    { "requested", opt.edgeFill },
+                    { "applied", e.value("applied", false) },
+                    { "success", e.value("success", true) },
+                    { "mode", kModes[mode] },
+                    { "fillRatioPercent", e.value("fillRatio", 0.0) },
+                    { "synthesizedPixelCount", e.value("filledPixels", 0ull) },
+                    { "maxPercent", opt.edgeFillMaxPercent },
+                    { "message", e.value("message", std::string()) },
+                    { "processingTimeMs", e.value("processingTimeMs", 0.0) },
+                    { "note", e.value("applied", false)
+                                  ? "part of this image is SYNTHESIZED by content-aware fill (synthesizedPixelCount pixels)"
+                                  : "all pixels are captured (none synthesized)" }
+                };
+                json codes = json::array();
+                for (const auto& w : warnings)
+                    codes.push_back(w.value("code", std::string()));
+                m["warnings"] = codes;
+                std::ofstream mf(metaPath, std::ios::binary | std::ios::trunc);
+                mf << m.dump(2, ' ', false, json::error_handler_t::replace);
+                if (!mf)
+                    warn("METADATA_WRITE_FAILED", U8(metaPath));
+            };
+            if (remaining > 0) {
+                const std::string text = std::to_string(remaining) +
+                    " output pixels remain uncovered (written with alpha 0)";
+                if (stats.unexpected > 0 && !opt.edgeFill) {
+                    report["coverageVerdict"] = "incomplete (unexpected gaps)";
+                    warn("INCOMPLETE_COVERAGE", text);
+                    writeMetadata();
+                    finish(false, "INCOMPLETE_COVERAGE");
+                    return;
+                }
+                report["coverageVerdict"] = stats.unexpected > 0 ? "incomplete (edge fill did not close all gaps)"
+                                                                 : "incomplete (expected gaps only)";
+                warn("INCOMPLETE_COVERAGE", text);
+            } else {
+                report["coverageVerdict"] = filledPx ? "complete (with edge fill)" : "complete";
+            }
+            writeMetadata();
+            finish(true, "");
+        } catch (const std::bad_alloc&) {
+            finish(false, "OUT_OF_MEMORY");
+        } catch (const std::exception& e) {
+            report["exception"] = e.what();
+            finish(false, "INTERNAL_ERROR");
+        } catch (...) {
+            finish(false, "INTERNAL_ERROR");
+        }
+    }).detach();
+
+    return true;
+}
+
+PanoramaStitchService::Progress PanoramaStitchService::Poll()
+{
+    std::lock_guard lk(g_state.mtx);
+    Progress p;
+    p.running = g_state.running;
+    p.succeeded = g_state.succeeded;
+    p.error = g_state.error;
+    p.resultJson = g_state.resultJson;
+    p.status = g_state.status;
+    p.percent = g_state.percent;
+    return p;
+}
+
+bool PanoramaStitchService::IsRunning()
+{
+    std::lock_guard lk(g_state.mtx);
+    return g_state.running;
+}
+
+bool PanoramaStitchService::Cancel()
+{
+    std::lock_guard lk(g_state.mtx);
+    if (!g_state.running || !g_state.token)
+        return false;
+    g_state.token->Cancel();
+    return true;
+}

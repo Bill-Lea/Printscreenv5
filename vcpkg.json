@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
   "name": "printscreen",
-  "version-string": "5.0.6",
+  "version-string": "5.5.0",
   "license": "GPL-3.0-or-later",
   "dependencies": [
     "directxmath",
@@ -9,6 +9,13 @@
     "directxtk",
     "fmt",
     "lodepng",
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "thread"
+      ]
+    },
     {
       "name": "libpng",
       "features": [

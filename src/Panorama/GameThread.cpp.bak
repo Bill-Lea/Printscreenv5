@@ -1,0 +1,70 @@
+#include "PCH.h"
+#include "Panorama/GameThread.h"
+#include <atomic>
+
+namespace
+{
+    std::atomic<unsigned int> g_mainThreadId{ 0 };
+}
+
+namespace GameThread
+{
+    void SetMainThreadId(unsigned int a_id)
+    {
+        g_mainThreadId.store(a_id, std::memory_order_relaxed);
+    }
+
+    bool IsOnMainThread()
+    {
+        const auto id = g_mainThreadId.load(std::memory_order_relaxed);
+        return id != 0 && id == ::GetCurrentThreadId();
+    }
+
+    bool RunOnMainThread(std::function<void()> a_fn, std::uint32_t a_timeoutMs)
+    {
+        if (!a_fn)
+            return false;
+
+        // Fast path: caller IS the main thread — run inline. Queuing from
+        // here would self-deadlock (the task queue is drained by this very
+        // thread). This is exactly the PanoramaCalibrationDump MCM lesson.
+        if (IsOnMainThread()) {
+            try {
+                a_fn();
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+
+        auto* task = SKSE::GetTaskInterface();
+        if (!task)
+            return false;
+
+        // Promise is shared_ptr-owned by the task so it outlives this frame
+        // even on timeout (the calibration-dump crash fix, generalized).
+        auto done = std::make_shared<std::promise<bool>>();
+        auto fut  = done->get_future();
+
+        task->AddTask([done, fn = std::move(a_fn)]() {
+            bool ok = false;
+            try {
+                fn();
+                ok = true;
+            } catch (...) {
+                ok = false;
+            }
+            try {
+                done->set_value(ok);
+            } catch (...) {
+                // Caller timed out and abandoned the future — drop silently.
+            }
+        });
+
+        if (fut.wait_for(std::chrono::milliseconds(a_timeoutMs)) !=
+            std::future_status::ready)
+            return false;
+
+        return fut.get();
+    }
+}

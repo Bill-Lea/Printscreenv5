@@ -19,6 +19,11 @@ bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
     SKSE::Init(a_skse);
 
+    // Cache the main-thread ID now: SKSE loads plugins on the main game
+    // thread. Used by GameThread::RunOnMainThread to detect the
+    // "already on main thread" case and skip the task-queue round trip.
+    PapyrusBindings::SetMainThreadIdForCall(::GetCurrentThreadId());
+
     Config::Initialize();
     logger::SetupLog();
 

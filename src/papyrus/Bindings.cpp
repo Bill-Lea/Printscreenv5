@@ -8,6 +8,10 @@
 #include "ConsoleCommandQueue.h"
 #include "stringutils.h"
 #include "VersionInfo.h"   // generated from CMake project(VERSION)
+#include "Panorama/PanoramaCapture.h"
+#include "Panorama/PanoramaStitchService.h"
+#include "Panorama/GameThread.h"
+#include "Panorama/PanoramaController.h"
 
 // ============================================================
 // Script name (must match the Papyrus .psc file)
@@ -73,7 +77,8 @@ static std::string EscapeJson(const std::string& s) {
 enum CompletionStatus : int {
     kStatusSuccess   = 0,
     kStatusCancelled = 1,
-    kStatusError     = 2
+    kStatusError     = 2,
+    kStatusSuccessWithWarnings = 3   // panoramas only (spec 21.2)
 };
 
 static std::atomic<std::uint32_t> g_captureSequence{0};
@@ -82,6 +87,7 @@ static const char* StatusName(int status) {
     switch (status) {
         case kStatusSuccess:   return "success";
         case kStatusCancelled: return "cancelled";
+        case kStatusSuccessWithWarnings: return "success_with_warnings";
         default:               return "error";
     }
 }
@@ -147,6 +153,37 @@ static void QueueModEvent(const std::string& eventName,
     });
 }
 
+// Same transport as QueueModEvent, for callers that build their own JSON
+// payload (the panorama controller, spec 21.2). numArg = sequence*10+status.
+static void QueueModEventJson(const std::string& eventName,
+                              std::uint32_t sequence,
+                              int status,
+                              const std::string& json) {
+    auto* task = SKSE::GetTaskInterface();
+    if (!task) return;
+    const float code = PackCompletionCode(sequence, status);
+    task->AddTask([eventName, json, code]() {
+        auto* src = SKSE::GetModCallbackEventSource();
+        if (!src) return;
+        SKSE::ModCallbackEvent ev{
+            RE::BSFixedString(eventName.c_str()),
+            RE::BSFixedString(json.c_str()),
+            code, nullptr
+        };
+        src->SendEvent(&ev);
+    });
+}
+
+// Spec 20: while a panorama owns the camera or the UI, TakePhoto is
+// rejected with a busy result instead of toggling the UI.
+static bool PanoramaBlocksPhoto() {
+    if (PanoramaController::OwnsCameraOrUI() || PanoramaCapture::IsRunning()) {
+        logger::info("TakePhoto rejected: a panorama owns the camera/UI");
+        return true;
+    }
+    return false;
+}
+
 static std::string ToLower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
@@ -205,6 +242,7 @@ static CaptureRequest BuildRequest(
 // Uses nlohmann/json (assumes vcpkg dependency is present).
 // ---------------------------------------------------------------------------
 #include <nlohmann/json.hpp>
+#include <chrono>
 
 static CaptureRequest ParseRequestJson(const std::string& jsonStr) {
     CaptureRequest req;
@@ -275,6 +313,8 @@ static CaptureRequest ParseRequestJson(const std::string& jsonStr) {
 
 static std::string TakePhoto_Internal_Json(RE::StaticFunctionTag*,
                                           std::string jsonConfig) {
+    if (PanoramaBlocksPhoto())
+        return "Error: BUSY: panorama in progress";
     CaptureRequest req = ParseRequestJson(jsonConfig);
     // Same completion protocol as TakePhoto (see QueueModEvent), so a script
     // driving this entry point gets the same numArg code and sequence.
@@ -368,6 +408,8 @@ static std::string TakePhoto(
     bool autoUI)
 {
     logger::info("Papyrus TakePhoto: type={}, autoUI={}", imageType, autoUI);
+    if (PanoramaBlocksPhoto())
+        return "Error: BUSY: panorama in progress";
     auto req = BuildRequest(basePath, imageType, jpgQuality, compressionMode,
                             duration, fps, loopCount, deltaMode,
                             pngCompression,
@@ -496,6 +538,104 @@ static bool CheckPath(RE::StaticFunctionTag*, std::string path) {
 }
 
 // ============================================================
+// Main-thread identity (used by GameThread::RunOnMainThread)
+// ============================================================
+// The pinned SKSE TaskInterface has no thread-id query, so the ID is
+// captured once at plugin load (SKSE loads plugins on the main thread).
+// The atomic and the identity check live in Panorama/GameThread.{h,cpp};
+// these Bindings functions are thin delegates kept so plugin.cpp only
+// needs Bindings.h.
+
+void PapyrusBindings::SetMainThreadIdForCall(std::uint32_t a_id)
+{
+    // Delegates to the shared helper (kept so plugin.cpp only needs Bindings.h).
+    GameThread::SetMainThreadId(a_id);
+}
+
+bool PapyrusBindings::IsOnMainThreadForCall()
+{
+    return GameThread::IsOnMainThread();
+}
+
+// ============================================================
+// Phase 8 — TakePanorama + supporting functions (spec §21)
+//
+// TakePanorama returns immediately: "Started:<seq>" or "Error: <CODE>: <text>".
+// The finished result arrives exactly once in the PrintScreenPanoramaComplete
+// mod event: numArg = seq*10 + status (0 success, 1 cancelled, 2 error,
+// 3 success with warnings), strArg = JSON
+//   {"status","seq","message","error","path","metadata","folder","warnings":[...],
+//    "uncoveredPercent","edgeFillRequested","edgeFillApplied","backend",...}
+// Output: <BasePath>\Panorama_YYYYMMDD_HHMMSS_mmm\Panorama_YYYYMMDD_HHMMSS_mmm.<ext>
+// ============================================================
+static std::string TakePanorama(RE::StaticFunctionTag*,
+                                std::string a_basePath,
+                                std::string a_imageType,
+                                float a_jpgQuality,
+                                float a_horizontal,
+                                float a_vertical,
+                                float a_cameraFOV,
+                                float a_minimumOverlap,
+                                int a_projection,
+                                int a_outputWidth,
+                                bool a_keepSourceImages,
+                                bool a_edgeFill)
+{
+    try {
+        if (!CaptureSession::GetSingleton().IsIdle())
+            return "Error: BUSY: a screenshot or video capture is in progress";
+
+        PanoramaController::Request r;
+        r.rootPath = util::utf8_to_wstring(a_basePath);
+        r.imageType = a_imageType.empty() ? std::string("png") : a_imageType;
+        // Accept both conventions: 0..1 (spec 21.1) or 0..100 (MainQuest JPG_Compression).
+        r.jpgQuality = a_jpgQuality > 1.0f ? a_jpgQuality / 100.0f : a_jpgQuality;
+        if (!(r.jpgQuality > 0.0f))
+            r.jpgQuality = 0.95f;
+        r.horizontalCoverage = a_horizontal;
+        r.verticalCoverage = a_vertical;
+        r.cameraFOV = a_cameraFOV;
+        r.minimumOverlapPercent = a_minimumOverlap;   // percent in Papyrus (spec 21.4)
+        r.projection = a_projection;
+        r.outputWidth = a_outputWidth > 0 ? a_outputWidth : 8192;
+        r.keepSourceImages = a_keepSourceImages;
+        r.edgeFill = a_edgeFill;
+
+        const std::uint32_t seq = ++g_captureSequence;
+        const std::string rejected = PanoramaController::Start(
+            r, seq,
+            [seq](int a_status, const std::string& a_json) {
+                QueueModEventJson("PrintScreenPanoramaComplete", seq, a_status, a_json);
+            });
+        if (!rejected.empty()) {
+            logger::warn("TakePanorama rejected: {}", rejected);
+            return rejected;
+        }
+        return "Started:" + std::to_string(seq);
+    } catch (const std::exception& e) {
+        return std::string("Error: INTERNAL_ERROR: ") + e.what();
+    } catch (...) {
+        return "Error: INTERNAL_ERROR";
+    }
+}
+
+static float GetPanoramaProgress(RE::StaticFunctionTag*) { return PanoramaController::GetProgress(); }
+
+static std::string GetPanoramaStatus(RE::StaticFunctionTag*) { return PanoramaController::GetStatus(); }
+
+static std::int32_t GetPanoramaImageCount(RE::StaticFunctionTag*) { return PanoramaController::GetImageCount(); }
+
+static std::int32_t GetPanoramaCapturedCount(RE::StaticFunctionTag*) { return PanoramaController::GetCapturedCount(); }
+
+static bool IsPanoramaBusy(RE::StaticFunctionTag*) { return PanoramaController::IsBusy(); }
+
+static void CancelPanorama(RE::StaticFunctionTag*)
+{
+    if (PanoramaController::Cancel())
+        logger::info("CancelPanorama: cancellation requested");
+}
+
+// ============================================================
 // Register
 // ============================================================
 bool PapyrusBindings::Register(RE::BSScript::IVirtualMachine* vm) {
@@ -510,6 +650,13 @@ bool PapyrusBindings::Register(RE::BSScript::IVirtualMachine* vm) {
 
     reg("CheckPath",           CheckPath);
     reg("TakePhoto",           TakePhoto);
+    reg("TakePanorama",              TakePanorama);
+    reg("GetPanoramaProgress",       GetPanoramaProgress);
+    reg("GetPanoramaStatus",         GetPanoramaStatus);
+    reg("GetPanoramaImageCount",     GetPanoramaImageCount);
+    reg("GetPanoramaCapturedCount",  GetPanoramaCapturedCount);
+    reg("IsPanoramaBusy",            IsPanoramaBusy);
+    reg("CancelPanorama",            CancelPanorama);
     // Get_Result is deprecated — Papyrus should use PrintScreenComplete mod event.
     // Kept registered so old scripts don't crash; returns "Deprecated".
     reg("Get_Result",          GetResult);
@@ -681,6 +828,15 @@ void PapyrusBindings::OnPostLoadGame() {
         logger::info("  Session was active — cancelling; worker will report CALLBACK_CANCELLED");
     }
     session.ForceReset();
+
+    // A running panorama must not survive a load either: its worker would keep
+    // driving the free camera and hiding the UI in the newly loaded world.
+    // Cancelling the controller token stops both its capture and stitch stages;
+    // the stitch cancel also covers a debug-page stitch started on its own.
+    if (PanoramaController::Cancel())
+        logger::info("  Panorama was active - cancellation requested");
+    if (PanoramaStitchService::Cancel())
+        logger::info("  Panorama stitch was active - cancellation requested");
 
     // Clean up any orphaned temp directories from interrupted captures.
     // This handles the case where a player enters a load door or dies

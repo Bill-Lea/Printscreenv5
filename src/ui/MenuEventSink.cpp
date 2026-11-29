@@ -99,6 +99,21 @@ bool MenuEventSink::IsPauseOrInputMenu(const RE::BSFixedString& name) const {
 }
 
 // ============================================================
+// ResyncPaused
+// ============================================================
+void MenuEventSink::ResyncPaused(bool a_enginePaused) {
+    std::lock_guard lk(pauseMutex_);
+    if (!a_enginePaused && !openPauseMenus_.empty()) {
+        std::string names;
+        for (const auto& n : openPauseMenus_)
+            names += (names.empty() ? "" : ", ") + n;
+        logger::info("MenuEventSink: engine reports not paused - clearing stale pause state ({})", names);
+        openPauseMenus_.clear();
+    }
+    isPaused_.store(!openPauseMenus_.empty());
+}
+
+// ============================================================
 // ProcessEvent
 // ============================================================
 RE::BSEventNotifyControl MenuEventSink::ProcessEvent(
@@ -112,9 +127,29 @@ RE::BSEventNotifyControl MenuEventSink::ProcessEvent(
     // The old code returned early on every non-opening event, which made the
     // "else { isPaused_ = false; }" branch unreachable — once a pause menu
     // opened, IsGamePaused() stayed true forever, even after the menu closed.
-    const bool pauseMenu = IsPauseOrInputMenu(event->menuName);
-    if (pauseMenu) {
-        isPaused_.store(event->opening);
+    //
+    // BUG FIX (stuck "paused" after coc / loading screens): this used to be a
+    // single bool set by whichever pausing menu last opened or closed, and the
+    // close was re-classified by looking the menu up. The Loading Menu is
+    // classified as pausing (kPausesGame) when it opens, but when it closes
+    // the menu object is already gone, so the close was not recognised and
+    // isPaused_ stayed true until some listed menu (e.g. the MCM's Journal
+    // Menu) opened and closed. Panoramas then failed with GAME_PAUSED.
+    // Now each pausing menu is recorded by name on open and removed by name
+    // on close; paused == any recorded menu still open.
+    bool pauseMenu = false;
+    {
+        const std::string name = event->menuName.c_str();
+        std::lock_guard lk(pauseMutex_);
+        if (event->opening) {
+            pauseMenu = IsPauseOrInputMenu(event->menuName);
+            if (pauseMenu)
+                openPauseMenus_.insert(name);
+        } else {
+            pauseMenu = openPauseMenus_.erase(name) > 0 ||
+                        kPauseOrInputMenus.count(name) > 0;
+        }
+        isPaused_.store(!openPauseMenus_.empty());
     }
 
     if (!event->opening)
