@@ -1,6 +1,6 @@
 ﻿# PrintScreen V5 Technical Reference
 
-Version 5.0.6
+Version 5.5.0
 Author: William G Lea
 SKSE plugin for Skyrim Special Edition and Anniversary Edition
 Windows 10/11, Direct3D 11, CommonLibSSE-NG 6.4.0
@@ -503,7 +503,7 @@ Cancellation: `CancellationToken` is a shared atomic. `ThrowIfCancelled(stage)` 
 
 - `tools/Package-Mod.ps1` builds `dist/Printscreen.7z`: the `mod/` tree, `SKSE/Plugins/Printscreen.dll`, every `.pex` and `.psc`, the three license files, and a generated `SOURCE.txt` naming the tag and commit. It refuses to run if any `.psc` lacks a matching `.pex`.
 - `tools/Make-CorrespondingSource.ps1` builds `dist/Printscreen-<version>-corresponding-source.7z` from `git archive`, the fetched CommonLibSSE-NG and hde64 trees under `build/_deps`, the vcpkg source tarballs from the downloads cache, port recipes when the registry clone is available, a `VCPKG-BASELINE.txt`, and a SHA-256 manifest. It checks installed port versions against a hard-coded table and stops on any mismatch. OpenVR's binaries and samples are stripped since VR isn't built.
-- The version string comes from `vcpkg.json`. Bumping a release means editing `CMakeLists.txt` (`project VERSION`), `vcpkg.json`, `plugin.cpp` (`kPluginVersion`), and the `Version` property in the MainQuest script.
+- The version string comes from `project(VERSION ...)` in `CMakeLists.txt`. Bumping a release means editing that line and the matching `version-string` in `vcpkg.json`; the packaging scripts stop if the two disagree, and `Package-Mod.ps1` also stops if the DLL's version resource does not match. Then tag the release commit `v<version>`.
 - Both scripts need `7z.exe` on PATH or in the default install location.
 
 ---

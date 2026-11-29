@@ -4,7 +4,7 @@ This document is the build recipe that accompanies the Corresponding Source
 for `Printscreen.dll` (GPL-3.0 section 6). Following it on a clean machine
 reproduces the released plugin.
 
-## Toolchain used for the 5.0.0 release
+## Toolchain used for the 5.5.0 release
 
 | Component | Version |
 |---|---|
@@ -26,7 +26,7 @@ line.
 ```powershell
 git clone https://github.com/Bill-Lea/Printscreenv5.git
 cd Printscreenv5
-git checkout v5.0.0
+git checkout v5.5.0
 cmake --preset release
 cmake --build --preset release
 ```
@@ -58,6 +58,7 @@ CMake calls with a Visual Studio developer shell and a stale-cache check:
   | zlib | 1.3.1 |
   | lodepng | 2021-12-04 |
   | nlohmann-json | 3.12.0 |
+  | opencv4 (default features off; features `core`, `thread`) | 4.12.0 |
   | rapidcsv | 8.90 |
   | simpleini | 4.25 |
   | spdlog | 1.16.0 |

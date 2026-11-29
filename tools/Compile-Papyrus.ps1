@@ -18,6 +18,9 @@
     SDK is not part of the game install: pass -SkyUISdk, or set the SKYUI_SDK
     environment variable, to the folder that contains SKI_ConfigBase.psc.
 
+    The project version (CMakeLists.txt project(VERSION), which must match
+    vcpkg.json) is shown and recorded in the log.
+
     The full compiler output is written to "Papyrus Scripts\Compiled\CompileLog.txt".
     The script exits with code 1 if any script fails.
 
@@ -62,6 +65,9 @@ $PapyrusDir  = Join-Path $RepoRoot "Papyrus Scripts"
 $CompiledDir = Join-Path $PapyrusDir "Compiled"
 $LogFile     = Join-Path $CompiledDir "CompileLog.txt"
 $FlagsName   = "TESV_Papyrus_Flags.flg"
+
+. (Join-Path $PSScriptRoot "Common.ps1")
+$Version = Get-ProjectVersion $RepoRoot
 
 # --- Locate Skyrim ----------------------------------------------------------
 function Find-SkyrimDir {
@@ -132,7 +138,7 @@ $Imports = $Imports | Where-Object { $_ } | Select-Object -Unique
 $ImportArg = "-i=" + ($Imports -join ";")
 
 # --- Pick scripts -----------------------------------------------------------
-$AllPsc = Get-ChildItem -Path $PapyrusDir -Filter *.psc -File
+$AllPsc = @(Get-ChildItem -Path $PapyrusDir -Filter *.psc -File)
 if ($AllPsc.Count -eq 0) { throw "No .psc files found in $PapyrusDir" }
 if ($Scripts.Count -gt 0) {
     $want = $Scripts | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) }
@@ -145,6 +151,7 @@ if ($Scripts.Count -gt 0) {
 
 New-Item -ItemType Directory -Force -Path $CompiledDir | Out-Null
 
+Write-Host "PrintScreen V5 $Version"
 Write-Host "Compiler : $Compiler"
 Write-Host "Imports  :"
 $Imports | ForEach-Object { Write-Host "  $_" }
@@ -152,7 +159,7 @@ Write-Host "Output   : $CompiledDir"
 Write-Host ""
 
 $log = New-Object System.Collections.Generic.List[string]
-$log.Add("PRINTSCREENV5 PAPYRUS COMPILATION")
+$log.Add("PRINTSCREENV5 $Version PAPYRUS COMPILATION")
 $log.Add("Date     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
 $log.Add("Compiler : $Compiler")
 $log.Add("Imports  : $($Imports -join ';')")
