@@ -9,7 +9,7 @@ Windows 10 or 11
 
 ## What it does
 
-PrintScreen takes screenshots, animated images, and short videos from inside Skyrim. You press a key, the HUD drops out for a moment, and a file lands in a folder you pick.
+PrintScreen takes screenshots, animated images, short videos, and stitched panoramas from inside Skyrim. You press a key, the HUD drops out for a moment, and a file lands in a folder you pick.
 
 It doesn't hook the game's renderer. It reads the finished frame from Windows itself, using the same desktop duplication feature that screen recorders use. That has a nice consequence: whatever ENB, ReShade preset, or overlay you run, the file shows what your monitor showed.
 
@@ -22,6 +22,7 @@ It also has a less nice consequence, which is covered under "Things to know" bel
 | Still image | PNG, JPG, BMP, TIF, DDS, GIF (single frame) |
 | Animation | AGIF (animated GIF), APNG (animated PNG) |
 | Video | H.264 in an MP4 file |
+| Panorama | PNG, JPG, TIF, BMP, stitched in game from many frames |
 
 ### If you're coming from V4
 
@@ -67,7 +68,7 @@ The settings file in the archive holds plain defaults: screenshots go to `C:/Pic
 
 ## Quick start
 
-1. Launch through SKSE. You'll see "PrintScreen 5.04 initialized (event-driven)" the first time, and "PrintScreen 5.04 re-initialized" on every later load.
+1. Launch through SKSE. You'll see "PrintScreen 5.5.0 initialized" the first time, and "PrintScreen 5.5.0 re-initialized" on every later load. The number is read from the plugin, so it always matches the DLL you have installed.
 2. Open the MCM (Escape, then Mod Configuration) and find PrintScreen.
 3. On the Settings page, set **Path**. It has to be a full path such as `D:/Skyrim/Shots`, not a relative one. The folder is created if it doesn't exist.
 4. Set **Select Take Photo Key** to a key nothing else uses.
@@ -92,6 +93,25 @@ While a capture is running with **Automatic Menu Removal** on, opening a menu th
 
 The key is ignored while any menu is open, while you're typing in a text box, and for three quarters of a second after the last press.
 
+### Taking a panorama
+
+Panoramas have their own key, set on the MCM's Panorama page. It's unbound on a fresh install, so set it before you try.
+
+1. Stand where you want the panorama taken from and face the middle of the view you want. The panorama is centred on the direction the camera faces when you press the key.
+2. Press the Take Panorama key. You get "Panorama started - keep still until the camera stops".
+3. Let go of the controls. The plugin hides the HUD, takes over the camera, and turns it in steps across the area you chose, grabbing a frame at each stop. The camera turns around a fixed point and doesn't move, so nothing you do to your character shows up in the frames. Moving characters and weather can still change between frames.
+4. When the camera stops, control comes back and the HUD returns. Stitching then carries on in the background, and you can keep playing.
+5. When the file is written you get "Panorama saved: ..." with the file name. If something needed a compromise, the message ends with "(with warnings - see the .json)".
+
+Press the panorama key again while one is running to cancel it, or use **Cancel running panorama** on the Panorama page. A cancelled panorama leaves no files behind unless **Keep source images** is on.
+
+A few rules:
+
+- Only one capture runs at a time. The photo key is refused while a panorama is running, and the panorama key is refused while a screenshot, animation, or video is running.
+- Don't open a menu or pause the game while the camera is turning. The panorama can't continue and stops with an error; the notification says why.
+- The game window has to sit entirely on one monitor. In windowed mode, don't move the window during the capture.
+- Your camera, HUD setting, and `tm` state are put back the way they were when the capture ends, whether it succeeded, failed, or was cancelled.
+
 ### The settings summary spell
 
 The ESP adds a spell called **PS_Configuration**. Casting it pops up a message box listing your current format, path, hotkey, and shot count. It's a quick way to check what's set without opening the MCM.
@@ -100,7 +120,7 @@ The ESP adds a spell called **PS_Configuration**. Casting it pops up a message b
 
 ## The MCM
 
-Two pages. The blank landing page shows one of six sample screenshots picked at random.
+Three pages: Settings, Video Settings, and Panorama. The blank landing page shows one of six sample screenshots picked at random.
 
 ### Settings page
 
@@ -158,6 +178,35 @@ Encoding:
 
 Video frames are encoded as they're captured and streamed straight to the file, so a two-minute recording uses no more memory than a five-second one.
 
+### Panorama page
+
+Everything on this page except the key is greyed out while a panorama is running.
+
+Coverage:
+
+- **Preset**: Landscape 120 x 60, Wide landscape 180 x 60, Extended 270 x 90, Surround 360 x 90, Full spherical 360 x 180, or Custom. A preset sets both angles. Moving either slider switches to Custom.
+- **Horizontal**: 10 to 360 degrees. How far left and right to cover, centred on the way you're facing. 360 is a full turn.
+- **Vertical**: 10 to 180 degrees, centred on the horizon. 180 runs from straight up to straight down.
+- **Minimum overlap**: 10 to 90 percent, default 30. How much neighbouring frames overlap. More overlap means more frames, smoother blending, and a longer capture.
+- **Camera FOV**: always the game's current field of view. It can be overridden only by editing `PanoramaFOV` in the settings file (0 means use the game's value).
+
+Output:
+
+- **Projection**: Equirectangular (the default), Cylindrical, or Rectilinear.
+  - Equirectangular is what 360 viewers expect. A full spherical capture comes out exactly twice as wide as it is tall. It's the only projection that can reach straight up and down, so a vertical of 180 always uses it.
+  - Cylindrical stretches less near the top and bottom. Vertical must be under 180.
+  - Rectilinear keeps straight lines straight, like a very wide normal lens. Both angles must be under 180, and the edges stretch a lot as you approach that.
+- **Width (pixels)**: 2048, 4096, 8192 (default), 16384, or 32768. The height follows from the coverage and projection, and the **Size** line shows the result. Asking for more width than your frames hold detail for just adds pixels; the panorama's `.json` file warns you when that happens.
+- **File type**: PNG (default), JPG, TIF, or BMP. PNG and TIF keep any areas the frames didn't cover transparent. JPG and BMP can't, so those areas come out black. JPG uses the **JPG Compression** value from the Settings page.
+
+Options:
+
+- **Edge fill (content-aware)**: Off by default. Fills small uncovered gaps, up to 5% of the image, by borrowing texture from nearby parts of the picture. The number of filled pixels is recorded in the panorama's `.json` file. If the image is too big to fill within the memory limit, the fill is skipped and the `.json` says so; the panorama itself is still written.
+- **Keep source images**: Off by default. When on, the individual frames are kept in a `Source` folder next to the panorama. When off they're deleted after a successful stitch.
+- **Take Panorama Key**: Click it and press a key, or unmap it. It can't be the same key as the photo key.
+
+Status shows what a running panorama is doing and how far along it is. Panoramas are always taken with the HUD and menus hidden, whatever **Automatic Menu Removal** is set to.
+
 ---
 
 ## Formats at a glance
@@ -175,6 +224,17 @@ Video frames are encoded as they're captured and streamed straight to the file, 
 | H264 | .mp4 | Video | See the Video Settings page |
 
 Files are named `SS_` followed by the date and time down to the millisecond, for example `SS_20260913_143022_417.png`.
+
+Panoramas get a folder of their own inside **Path**, named the same way:
+
+| File | What it is |
+|------|------------|
+| `Panorama_20260913_143022_417\Panorama_20260913_143022_417.png` | The panorama, in the file type you picked |
+| `Panorama_20260913_143022_417\Panorama_20260913_143022_417.json` | Details of the run: settings, coverage, any warnings, and edge-fill counts |
+| `Panorama_20260913_143022_417\Source\` | The individual frames. Deleted after a successful stitch unless **Keep source images** is on |
+| `Panorama_20260913_143022_417\Diagnostics\` | The scan plan and a stitch report. Kept and deleted together with `Source` |
+
+If a panorama fails, `Source` and `Diagnostics` are always kept so the problem can be looked into, and the notification gives the reason.
 
 ---
 

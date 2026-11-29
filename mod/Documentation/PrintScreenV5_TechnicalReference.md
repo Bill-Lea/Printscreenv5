@@ -5,7 +5,7 @@ Author: William G Lea
 SKSE plugin for Skyrim Special Edition and Anniversary Edition
 Windows 10/11, Direct3D 11, CommonLibSSE-NG 6.4.0
 
-This document describes the plugin as the code stands at 5.0.6. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
+This document describes the plugin as the code stands. The panorama module (section 15) was added in 5.5.0 and is described from the 5.5.0 source; the other sections were last checked line by line against 5.0.6, and 5.5.0 didn't change them beyond the hooks noted in section 15. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
 
 ---
 
@@ -21,6 +21,8 @@ The pieces, top to bottom:
 4. The worker acquires frames from DXGI and hands them to an encoder: WIC or DirectXTex for stills, a custom GIF or APNG writer for animations, Media Foundation for H.264.
 5. When it's done, the worker queues an SKSE mod event back to Papyrus, and the UI is restored.
 
+Panoramas (5.5.0) run beside this pipeline rather than through it: a second native, `TakePanorama`, starts a `PanoramaController` run that drives the camera, captures a grid of frames, and stitches them on the GPU or CPU. See section 15.
+
 Design rules the code follows:
 
 - One capture at a time, on its own thread. The game thread never waits on encoding.
@@ -35,9 +37,10 @@ Design rules the code follows:
 
 ```
 PrintscreenV5/
-  CMakeLists.txt              root build; pins CommonLibSSE-NG v6.4.0 via FetchContent
+  CMakeLists.txt              root build; project(VERSION) is the single source of the version;
+                              pins CommonLibSSE-NG v6.4.0 via FetchContent
   CMakePresets.json           Ninja presets with hard-coded MSVC/SDK paths
-  vcpkg.json                  manifest (also the single source of the version string)
+  vcpkg.json                  manifest; its version-string must match CMakeLists.txt
   vcpkg-configuration.json    registry baseline
   build.ps1 / .bat / .sh      wrappers around the two cmake calls
   BUILD.md                    full build recipe (GPL section 6 corresponding source)
@@ -68,6 +71,19 @@ PrintscreenV5/
       PrintscreenJson.*       the JSON API exposed to Papyrus
     papyrus/
       Bindings.*              native function registration, completion event, load hooks
+    Panorama/                 5.5.0 panorama module (section 15)
+      PanoramaController.*    run orchestration, status, completion
+      PanoramaScanPlanner.*   yaw/pitch grid from coverage, FOV, overlap
+      PanoramaCamera.*        free-camera pivot control
+      PanoramaCapture.*       per-frame aim, verify, acquire, crop, encode
+      PanoramaUIGuard.*       group-level HUD suppression
+      GameThread.*            run-on-main-thread helper
+      PanoramaStitchService.* stitch, coverage, edge fill, encode
+      PanoramaGPUStitcher.*   D3D11 compute backend
+      PanoramaCPUStitcher.*   CPU backend
+      PanoramaStitchShared.*  shared geometry, blending, metadata
+      PanoramaImageWriter.*   banded PNG/TIF/JPG/BMP writer
+      EdgeFill/               PatchMatch gap fill (needs OpenCV)
     ui/
       UIController.*          showMenus hide/restore, Scaleform helpers
       MenuEventSink.*         MenuOpenCloseEvent sink; cancels captures
@@ -75,7 +91,8 @@ PrintscreenV5/
     IniConfiguration.md       stale; describes an INI schema the code doesn't read
   Papyrus Scripts/            .psc sources; Compiled/ holds the .pex (git-ignored)
   mod/                        ESP, MCM splash textures, default JSON, this documentation
-  tools/                      Package-Mod.ps1, Make-CorrespondingSource.ps1, Common.ps1
+  tools/                      Compile-Papyrus.ps1, Package-Mod.ps1, Make-CorrespondingSource.ps1, Common.ps1
+  docs/Panorama/              design and test reports for the panorama module
 ```
 
 Two zip files under `src/` (`printscreenV4.zip`, `PapyrusInterface_NoMenu_Update.zip`) and the `src/.vs` and `src/out` folders are leftovers and are excluded from the build by the source glob filters.
@@ -350,7 +367,7 @@ On every `kPostLoadGame` and `kNewGame`, `Bindings::OnPostLoadGame` does, in thi
 | Script | Extends | Attached to | Role |
 |--------|---------|-------------|------|
 | `Printscreen_MainQuest_script` | Quest | `Printscreen_MainQuest` | settings, JSON persistence, hotkey, capture, completion, watchdog |
-| `Printscreen_MCM_Script` | `SKI_ConfigBase` | same quest | two-page MCM |
+| `Printscreen_MCM_Script` | `SKI_ConfigBase` | same quest | three-page MCM (Settings, Video Settings, Panorama) |
 | `Printscreen_Formula_script` | Quest | (hidden) | native capture API declarations |
 | `Printscreen_JSON_script` | Hidden | | native JSON API declarations |
 | `Printscreen_MAP_script` | Quest | | key code to name map; replaces the old JContainers map |
@@ -397,7 +414,7 @@ On load, `MigrateLegacyData` collapses root keys that differ only by case (the l
 
 ### 12.3 Settings file schema
 
-Written by `WriteJson()` on MCM close (when `UseJsonFile` is on), read by `ReadJson()` in `OnInit`, checked by `ValidateAll()`. All 22 keys must be present with the right type or the file is rewritten from property defaults. Extra keys (such as `optimize` and `quality` from earlier 5.0.x builds) are ignored.
+Written by `WriteJson()` on MCM close (when `UseJsonFile` is on), read by `ReadJson()` in `OnInit`, checked by `ValidateAll()`. All 22 keys must be present with the right type or the file is rewritten from property defaults. The 11 panorama keys (section 15.6) are not part of that check: each one that is missing keeps its property default on its own, so a 5.0.x settings file loads without being reset. Extra keys (such as `optimize` and `quality` from earlier 5.0.x builds) are ignored.
 
 | Key (stored lower case) | Type | Property default | Validation on load |
 |------|------|---------|------------|
@@ -499,18 +516,112 @@ Cancellation: `CancellationToken` is a shared atomic. `ThrowIfCancelled(stage)` 
 
 ---
 
-## 15. Packaging and release
+## 15. Panorama module
 
-- `tools/Package-Mod.ps1` builds `dist/Printscreen.7z`: the `mod/` tree, `SKSE/Plugins/Printscreen.dll`, every `.pex` and `.psc`, the three license files, and a generated `SOURCE.txt` naming the tag and commit. It refuses to run if any `.psc` lacks a matching `.pex`.
-- `tools/Make-CorrespondingSource.ps1` builds `dist/Printscreen-<version>-corresponding-source.7z` from `git archive`, the fetched CommonLibSSE-NG and hde64 trees under `build/_deps`, the vcpkg source tarballs from the downloads cache, port recipes when the registry clone is available, a `VCPKG-BASELINE.txt`, and a SHA-256 manifest. It checks installed port versions against a hard-coded table and stops on any mismatch. OpenVR's binaries and samples are stripped since VR isn't built.
+Added in 5.5.0. A panorama is one native call that captures a grid of frames from a fixed camera position and stitches them into a single image, all in game. It is a separate module from `TakePhoto`: it has its own controller, camera control, UI guard, and completion event, and shares only `FrameAcquirer`, `StillEncoder`, `UIController`, and `MenuEventSink` with the capture pipeline. The design spec is `# PrintscreenV5._TechnicaL_sPECIFICATION.md` in the repository root; the section numbers (§) in the code refer to it.
+
+### 15.1 Native API (`Printscreen_Formula_script`)
+
+```
+string TakePanorama(string BasePath, string ImageType = "png", float JpgQuality = 0.95,
+                    float HorizontalCoverage = 180.0, float VerticalCoverage = 90.0,
+                    float CameraFOV = 0.0, float MinimumOverlap = 30.0, int Projection = 0,
+                    int OutputWidth = 8192, bool KeepSourceImages = false, bool EdgeFill = false)
+float  GetPanoramaProgress()        0.0 to 1.0
+string GetPanoramaStatus()          "<State>: <detail>"
+int    GetPanoramaImageCount()      planned source frames (0 until planned)
+int    GetPanoramaCapturedCount()   frames acquired so far
+bool   IsPanoramaBusy()
+       CancelPanorama()
+```
+
+`TakePanorama` returns at once with `Started:<seq>` or a rejection starting with `Error: ` (no completion event follows a rejection). It is rejected with `Error: BUSY: ...` while a `TakePhoto` capture is running, and `TakePhoto` returns `Error: BUSY: panorama in progress` while a panorama owns the camera or UI. `JpgQuality` accepts either 0 to 1 or 0 to 100 (values above 1 are divided by 100), so MainQuest passes its `JPG_Compression` directly. `CameraFOV` 0 means use the game's FOV. `Projection` is 0 equirectangular, 1 cylindrical, 2 rectilinear. `MinimumOverlap` is a percentage.
+
+### 15.2 Run sequence
+
+`PanoramaController::Start` validates the request and runs everything on one detached worker thread:
+
+1. **Validating.** Projection and coverage limits (rectilinear needs both angles under 180, cylindrical needs vertical under 180), output path, busy state.
+2. **Capturing** (owns camera and UI). `PanoramaUIGuard::Acquire` hides the UI through `UIController::HideAll` plus `MenuEventSink::SetMenusHidden(true)`, waits until `RE::UI::IsShowingMenus()` reads false, and lets two presented frames pass. The capture then closes any pausing menu that is still open (the MCM, for example) and waits up to two seconds for the game to unpause, failing with `GAME_PAUSED` if it doesn't. The pause check is made only here; a menu opened later in the sweep surfaces as a UI or frame error instead (`UI_VISIBILITY_CHANGED`, `RENDER_STAGNATION`). `PanoramaCamera::Acquire` pushes PlayerCamera's free-camera state, seeded from the live camera position and orientation. `PanoramaScanPlanner` lays out a yaw/pitch grid around the current heading (`centerYawDeg`) from the coverage, the effective FOV, and the minimum overlap, and writes `Diagnostics\ScanPlan.json`. For each cell: `AimTo` on the game thread, `Verify` the world transform (position within 0.01 units, orientation within 0.05°), check the UI is still hidden, acquire a frame, crop it to the game window's client rectangle, and encode `Source\FrameNNNN.png` with a `FrameNNNN.json` carrying the camera pose and intrinsics. Camera and UI are restored before the stitch starts, on success, failure, or cancel.
+3. **Stitching / EdgeFilling / Encoding.** `PanoramaStitchService` reads the plan and frame metadata, estimates memory before decoding anything, and picks a mode: *streamed* (output bands go straight to the writer, no whole-image buffer, any size up to 32768 wide) or *whole* (one image in memory, used only when edge fill is requested and fits the limit). The backend is D3D11 compute (`PanoramaGPUStitcher`, shader compiled from an embedded HLSL string with `D3DCompile`), falling back to `PanoramaCPUStitcher` on failure; the fallback is logged and reported as a `GPU_FALLBACK` warning. Coverage is measured and uncovered areas are classified as expected (outside the requested domain) or unexpected. Then the optional edge fill, then the encode.
+4. **Completed | Failed | Cancelled.** Exactly one completion callback per accepted request.
+
+The memory limit is automatic: 60% of available physical memory, clamped to 1 to 16 GiB. CPU stitching and OpenCV use half the hardware threads, between 1 and 6, so the game keeps headroom.
+
+### 15.3 Output
+
+```
+<BasePath>\Panorama_YYYYMMDD_HHMMSS_mmm\
+    Panorama_YYYYMMDD_HHMMSS_mmm.<png|jpg|tif|bmp>
+    Panorama_YYYYMMDD_HHMMSS_mmm.json      metadata (schemaVersion 1.0)
+    Source\                                frames + per-frame JSON
+    Diagnostics\                           ScanPlan.json, coverage, stitch report
+```
+
+The folder name is timestamped, so panoramas never overwrite each other; a capture into a `Source\` that already holds files fails with `OUTPUT_DIR_NOT_EMPTY`. PNG and TIF keep an alpha channel where alpha 0 marks uncovered pixels; JPG and BMP lose it and those pixels are black. After a successful run `Source\` and `Diagnostics\` are deleted unless `KeepSourceImages` is set. After a failure both are always kept.
+
+### 15.4 Edge fill
+
+`EdgeFill\EdgeFillProcessor` and `PatchMatchInpainter` are a port of the PhotoFileMergeV2 edge fill and need OpenCV (`core`, `imgproc`, `photo`). When CMake doesn't find OpenCV, those two files are excluded, `PRINTSCREEN_HAS_OPENCV` is not defined, and the OpenCV-free adapter `PanoramaEdgeFill.cpp` reports the fill as unavailable; the panorama is still written, unfilled, with a warning. The fill runs only on unexpected gaps and stops at 5% of the image. It needs the whole image in memory; when that doesn't fit the limit it is skipped with `EDGE_FILL_MEMORY_LIMIT`. `edgeFillRequested`, `edgeFillApplied`, and the filled pixel count are recorded in the metadata.
+
+### 15.5 Completion protocol
+
+Mod event `PrintScreenPanoramaComplete`, queued to the game thread after the UI has been restored:
+
+- `numArg` = `seq * 10 + status`, status 0 success, 1 cancelled, 2 error, 3 success with warnings.
+- `strArg` = JSON: `status`, `seq`, `message`, `error`, `path`, `metadata`, `folder`, `warnings[]`, `uncoveredPercent`, `edgeFillRequested`, `edgeFillApplied`, `backend`, and more.
+
+`Printscreen_MainQuest_script.OnPanoramaComplete` ignores any sequence other than the one `StartPanorama` recorded, shows the `message` field as a notification (with "(with warnings - see the .json)" for status 3), and counts successes in `Shots`. Status 3 is used only when a warning isn't one of the informational ones.
+
+Failure codes that can appear in `error`: `GAME_PAUSED`, `CAMERA_ACQUIRE_FAILED`, `CAMERA_AIM_FAILED`, `CAMERA_FOV_NOT_APPLIED`, `PIVOT_DRIFT`, `FOV_UNAVAILABLE`, `UI_SUPPRESSION_FAILED`, `UI_VISIBILITY_CHANGED`, `DUPLICATION_INIT_FAILED`, `FRAME_ACQUIRE_FAILED`, `RENDER_STAGNATION`, `UNSUPPORTED_PIXEL_FORMAT`, `GAME_WINDOW_NOT_FOUND`, `GAME_WINDOW_EMPTY`, `GAME_WINDOW_MOVED`, `GAME_WINDOW_NOT_FULLY_ON_CAPTURED_MONITOR`, `CROP_ALLOC_FAILED`, `OUTPUT_DIR_NOT_EMPTY`, `INVALID_OUTPUT_PATH`, `OUTPUT_RECT_UNAVAILABLE`, `CAPTURE_FAILED`, `ENCODE_FAILED`, `IMAGE_VALIDATION_FAILED`, `STITCHING_FAILED`, `EDGE_FILL_FAILED`, `INTERNAL_ERROR`, `CANCELLED`. Warnings include `GPU_FALLBACK`, `OUTPUT_EXCEEDS_SOURCE_RESOLUTION`, and `EDGE_FILL_MEMORY_LIMIT`.
+
+### 15.6 Papyrus side
+
+Properties on `Printscreen_MainQuest_script`, persisted under the same names in the settings file:
+
+| Key | Type | Default | Validated range |
+|-----|------|---------|-----------------|
+| `PanoramaHorizontal` | float | 180.0 | 1 to 360 |
+| `PanoramaVertical` | float | 90.0 | 1 to 180 |
+| `PanoramaFOV` | float | 0.0 | 0 to 150 (0 = game FOV) |
+| `PanoramaOverlap` | float | 30.0 | 10 to 90 |
+| `PanoramaProjection` | int | 0 | 0 to 2 |
+| `PanoramaOutputWidth` | int | 8192 | 512 to 32768 |
+| `PanoramaPreset` | int | 1 | MCM preset index, 5 = custom |
+| `PanoramaImageType` | string | "PNG" | PNG, JPG, TIF, BMP |
+| `PanoramaKeepSources` | int (bool) | 0 | |
+| `PanoramaEdgeFill` | int (bool) | 0 | |
+| `Key_TakePanorama` | int | -1 | -1 = unbound; must differ from `Key_TakePhoto` |
+
+`ReadPanoramaJson` reads each key independently and keeps the default when it's missing. The panorama key is registered by `_RegisterPanorama` alongside the photo key, and `OnKeyUp` routes it to `_OnPanoramaKey`, which applies the same 0.75 s debounce, cancels a running panorama, refuses while a `TakePhoto` capture is busy, and otherwise calls `StartPanorama` with the saved settings. The MCM Panorama page greys out every option except the key while `IsPanoramaBusy()` is true, shows `GetPanoramaStatus()` and progress, and offers **Cancel running panorama**. Its **Size** line computes the output height in Papyrus with the same formulas the stitcher uses: `w * v / h` (equirectangular), `w / h_rad * 2 * tan(v/2)` (cylindrical), `w * tan(v/2) / tan(h/2)` (rectilinear).
+
+### 15.7 Threading
+
+| What | Thread |
+|------|--------|
+| `TakePanorama`, status getters, `CancelPanorama` | Papyrus VM thread |
+| Run orchestration, frame acquisition, stitch | controller worker (one detached `std::thread` per run) |
+| Camera push/aim/pop, UI hide/restore, pause checks | game thread, through `GameThread::RunOnMainThread` |
+| GPU stitch | worker, on its own D3D11 device |
+| `PrintScreenPanoramaComplete` dispatch | queued to the game thread |
+
+Cancellation uses the same `CancellationToken` as the capture pipeline and is checked between frames and between stitch bands.
+
+---
+
+## 16. Packaging and release
+
+- `tools/Compile-Papyrus.ps1` compiles every `.psc` into `Papyrus Scripts/Compiled` with the Creation Kit compiler, finding the SKSE, SkyUI SDK, and vanilla sources itself (pass `-SkyUISdk` or set `SKYUI_SDK` if the SDK isn't in the default place).
+- `tools/Package-Mod.ps1` builds `dist/Printscreen.7z`: the `mod/` tree, `SKSE/Plugins/Printscreen.dll`, every `.pex` and `.psc`, the three license files, and a generated `SOURCE.txt` naming the tag and commit. It refuses to run if any `.psc` lacks a matching `.pex`, if a `.pex` is older than its `.psc`, or if the DLL's ProductVersion doesn't match the project version. It warns when tag `v<version>` is missing and when `LICENSES.md` has no section for an installed vcpkg port.
+- `tools/Make-CorrespondingSource.ps1` builds `dist/Printscreen-<version>-corresponding-source.7z` from `git archive`, the fetched CommonLibSSE-NG and hde64 trees under `build/_deps`, the vcpkg source tarballs from the downloads cache, port recipes when the registry clone is available, a `VCPKG-BASELINE.txt`, and a SHA-256 manifest. It checks installed port versions against a hard-coded table and stops on any mismatch, or on an installed port missing from the table; `vcpkg-*` helper ports are skipped. OpenCV 4 is bundled because the edge fill links it statically. OpenVR's binaries and samples are stripped since VR isn't built.
 - The version string comes from `project(VERSION ...)` in `CMakeLists.txt`. Bumping a release means editing that line and the matching `version-string` in `vcpkg.json`; the packaging scripts stop if the two disagree, and `Package-Mod.ps1` also stops if the DLL's version resource does not match. Then tag the release commit `v<version>`.
 - Both scripts need `7z.exe` on PATH or in the default install location.
 
 ---
 
-## 16. Known issues
+## 17. Known issues
 
-Verified against the 5.0.6 source. None of these are hidden from users; the user guide says what it needs to.
+Items 1 to 15 were verified against the 5.0.6 source; 16 and 17 against 5.5.0. None of these are hidden from users; the user guide says what it needs to.
 
 Behaviour that differs from what the MCM implies:
 
@@ -533,6 +644,11 @@ Cosmetic or inert:
 14. `src/IniConfiguration.md` describes `[General]`, `DefaultFormat`, `DefaultQuality`, `ReloadConfig()`, and auto-creation of the INI. None of that exists. The `[Performance]` and `[Capture]` keys that do parse aren't consulted.
 15. `Native/README_INTEGRATION.txt` describes the V4-era integration steps and is out of date.
 
+Panorama (5.5.0):
+
+16. **The Horizontal tooltip on the Panorama page is out of date.** It says the sweep starts where the camera faces and runs right; the scan planner actually centres the coverage on the current heading.
+17. **Fresh-install panorama defaults don't match a preset.** The properties default to 180 x 90 with `PanoramaPreset` 1, which is labelled "Wide landscape 180 x 60". The Vertical slider's default button also says 60. The label corrects itself to Custom as soon as a slider is moved; picking a preset sets both angles properly.
+
 Limits by design:
 
 - Desktop duplication can't capture protected content and captures one monitor.
@@ -543,7 +659,7 @@ Limits by design:
 
 ---
 
-## 17. What changed from V4
+## 18. What changed from V4
 
 - PapyrusUtil and JContainers replaced by `PrintscreenJson` and a pure-Papyrus key map.
 - Polling replaced by the `PrintScreenComplete` event with sequence matching and a watchdog.
@@ -556,6 +672,7 @@ Limits by design:
 - TIFF compression is actually applied (the mode string wasn't parsed before).
 - Video acquisition moved to a producer thread with a texture pool, capture-time timestamps, and frame-drop recovery; cancelled recordings are finalised where possible.
 - CommonLibSSE-NG 6.4.0, SE and AE only. License moved from MIT to GPL-3.0-or-later with a corresponding-source bundle per release.
+- 5.5.0: the panorama module (section 15), with its own key, MCM page, and completion event, plus OpenCV 4 for the edge fill. The version is now read from the DLL at runtime, so MainQuest's `Version` always matches the installed plugin.
 
 ---
 
