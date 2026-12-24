@@ -70,6 +70,7 @@ Int    Property PanoramaPreset       = 1     Auto   ; MCM preset index (5 = cust
 String Property PanoramaImageType    = "PNG" Auto   ; PNG, JPG, TIF, BMP
 Bool   Property PanoramaKeepSources  = False Auto
 Bool   Property PanoramaEdgeFill     = False Auto
+Bool   Property PanoramaFreezeSim   = True  Auto   ; M1: freeze simulation during capture (§4.5); M2.4: default True for new installs (persisted JSON setting wins)
 Int    Property Key_TakePanorama     = -1    Auto   ; unbound by default
 
 
@@ -218,6 +219,7 @@ Function WriteJson()
     Printscreen_JSON_script.SetStringValue(jsonFilename, "PanoramaImageType", PanoramaImageType)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaKeepSources", PanoramaKeepSources as int)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaEdgeFill", PanoramaEdgeFill as int)
+    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaFreezeSim", PanoramaFreezeSim as int)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "Key_TakePanorama", Key_TakePanorama)
 
     Printscreen_JSON_script.Save(jsonFilename)
@@ -655,6 +657,10 @@ Function ReadPanoramaJson()
     if (i >= 0)
         PanoramaEdgeFill = i as bool
     endif
+    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaFreezeSim", -1)
+    if (i >= 0)
+        PanoramaFreezeSim = i as bool
+    endif
     i = Printscreen_JSON_script.GetIntValue(jsonFilename, "Key_TakePanorama", -2)
     if (i >= -1)
         Key_TakePanorama = i
@@ -986,7 +992,7 @@ bool Function StartPanorama()
         Debug.Notification("Invalid screenshot path!")
         return false
     endif
-    String r = Printscreen_Formula_script.TakePanorama(Path, PanoramaImageType, JPG_Compression, PanoramaHorizontal, PanoramaVertical, PanoramaFOV, PanoramaOverlap, PanoramaProjection, PanoramaOutputWidth, PanoramaKeepSources, PanoramaEdgeFill)
+    String r = Printscreen_Formula_script.TakePanorama(Path, PanoramaImageType, JPG_Compression, PanoramaHorizontal, PanoramaVertical, PanoramaFOV, PanoramaOverlap, PanoramaProjection, PanoramaOutputWidth, PanoramaKeepSources, PanoramaEdgeFill, PanoramaFreezeSim)
     if (StringUtil.Find(r, "Started:") == 0)
         _PanoramaSeq = StringUtil.Substring(r, 8) as int
         Debug.Notification("Panorama started - keep still until the camera stops")

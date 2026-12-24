@@ -61,6 +61,18 @@ public:
         std::uint32_t maxRehides     = 2;
         std::uint32_t maxReacquireAttempts = 16; // DXGI retry budget per frame
         int          pngCompression  = 6;
+        // M1 (spec §4.5 Frozen Simulation) + M2.1: on true, the ordered
+        // engage (snapshot pivot → drop free → toggle frozen free cam →
+        // re-seed pivot) runs BEFORE PanoramaCamera::Acquire; actor
+        // positions are probed before/after the sweep into
+        // Diagnostics\FreezeDiag.json. M2.2: the stagnation gate is back
+        // to ENFORCING in freeze mode (2026-12-19 verification: the DD
+        // backend presents distinct frames under a genuine freeze, so
+        // identical hashes are a reliable frozen-render signal again);
+        // actor comparison uses the 5-unit idle-drift acceptance tolerance.
+        // simulationFrozen per-frame metadata is re-verified at
+        // every frame (honest metadata, §24).
+        bool         freezeSimulation = false;
     };
 
     struct Progress

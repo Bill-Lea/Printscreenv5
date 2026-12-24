@@ -52,6 +52,37 @@ namespace
     }
 }
 
+bool PanoramaCamera::SavePreEngageState(std::uint32_t a_timeoutMs)
+{
+    // M2.3: only the FIRST snapshot before Engage is the user's. Re-running
+    // after Engage (or twice in one session) would snapshot our own state.
+    if (preEngageCaptured_)
+        return true;
+
+    const bool ok = GameThread::RunOnMainThread([this]() {
+        auto* pc = RE::PlayerCamera::GetSingleton();
+        if (!pc)
+            return;
+        savedState_     = pc->currentState.get();
+        hadFreeState_   = pc->IsInFreeCameraMode();
+        // User's own free-cam pose ("tfc"), saved verbatim for restore.
+        if (hadFreeState_) {
+            auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
+            if (fs) {
+                haveUserFreePose_ = true;
+                userFreePos_[0] = fs->translation.x;
+                userFreePos_[1] = fs->translation.y;
+                userFreePos_[2] = fs->translation.z;
+                userFreeYawRad_       = fs->rotation.y;
+                userFreePitchDownRad_ = fs->rotation.x;
+            }
+        }
+        preEngageCaptured_ = true;
+    }, a_timeoutMs);
+
+    return ok && preEngageCaptured_;
+}
+
 bool PanoramaCamera::Acquire(std::uint32_t a_timeoutMs)
 {
     if (acquired_)
@@ -83,12 +114,13 @@ bool PanoramaCamera::Acquire(std::uint32_t a_timeoutMs)
         // yaw = atan2(fx, fy).
         const double yawRad = std::atan2(fx, fy);
 
-        auto saved = pc->currentState;
-
-        // If we were already in free mode (user "tfc"), the push below is a
-        // no-op state-wise; we still take ownership of rotation only.
-        hadFreeState_ = pc->IsInFreeCameraMode();
-
+        // M2.3: if SavePreEngageState ran, savedState_/hadFreeState_/
+        // userFreePose already hold the USER's pre-Engage state and must
+        // NOT be overwritten here — whatever IsInFreeCameraMode() reports
+        // now is PanoramaFreeze::Engage's frozen free state, not the
+        // user's. Acquire() only takes ownership of the sweep.
+        void* saved = pc->currentState.get();   // pre-push current state
+        const bool wasFreeBeforePush = pc->IsInFreeCameraMode();
         pc->PushCameraState(RE::CameraStates::kFree);
 
         auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
@@ -107,10 +139,19 @@ bool PanoramaCamera::Acquire(std::uint32_t a_timeoutMs)
         reqYawRad_   = yawRad;
         reqPitchRad_ = pitchUp;
 
+        pivot_[0] = px;
+        pivot_[1] = py;
+        pivot_[2] = pz;
+
         seededYawDeg_   = yawRad * kRadToDeg;
         seededPitchDeg_ = pitchUp * kRadToDeg;
 
-        savedState_  = saved.get();
+        if (!preEngageCaptured_) {
+            // No pre-Engage snapshot (legacy call path): the pre-push current
+            // state IS the user's. Kept for standalone/self-test callers.
+            savedState_   = saved;
+            hadFreeState_ = wasFreeBeforePush;
+        }
         acquired_    = true;
         restored_    = false;
     }, a_timeoutMs);
@@ -201,6 +242,54 @@ PanoramaCamera::Snapshot PanoramaCamera::Verify()
     return s;
 }
 
+bool PanoramaCamera::ReacquireAfterExternalDrop(std::uint32_t a_timeoutMs)
+{
+    if (!acquired_)
+        return false;
+
+    const double px = pivot_[0];
+    const double py = pivot_[1];
+    const double pz = pivot_[2];
+    // Keep aiming at the last requested orientation (reqYawRad_/reqPitchRad_)
+    // — re-deriving from the live camera would follow the snap-back.
+    const double yawRad   = reqYawRad_;
+    const double pitchUp  = reqPitchRad_;
+
+    const bool ok = GameThread::RunOnMainThread([this, px, py, pz, yawRad, pitchUp]() {
+        auto* pc = RE::PlayerCamera::GetSingleton();
+        if (!pc)
+            return;
+
+        // M2.3: a pre-Engage snapshot owns the restore state; the state the
+        // external call dropped was OUR pushed free state. Never overwrite
+        // savedState_ / hadFreeState_ / the user pose here.
+        void* saved = nullptr;
+        if (!preEngageCaptured_)
+            saved = pc->currentState.get();
+
+        pc->PushCameraState(RE::CameraStates::kFree);
+
+        auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
+        if (!fs)
+            return;
+
+        fs->translation.x = static_cast<float>(px);
+        fs->translation.y = static_cast<float>(py);
+        fs->translation.z = static_cast<float>(pz);
+        fs->rotation.x = static_cast<float>(-pitchUp);   // x = pitch, positive down
+        fs->rotation.y = static_cast<float>(yawRad);
+
+        if (!preEngageCaptured_) {
+            savedState_   = saved;
+            hadFreeState_ = false;   // the external call owned the drop; we own the re-push
+        }
+        acquired_    = true;
+        restored_    = false;
+    }, a_timeoutMs);
+
+    return ok && acquired_;
+}
+
 void PanoramaCamera::Restore()
 {
     if (restored_ || !acquired_)
@@ -211,13 +300,32 @@ void PanoramaCamera::Restore()
         if (!pc)
             return;
         if (hadFreeState_) {
-            // User was already free-flying ("tfc"): leave the free state
-            // active but with our last rotation (least surprise).
+            // M2.3: the user was free-flying ("tfc") before the engage.
+            // PanoramaFreeze::Release() has already toggled the frozen free
+            // cam off, so free mode is gone — explicitly re-enter the saved
+            // free state and re-seed the SAVED user pose verbatim
+            // (position + rotation as read at SavePreEngageState; no
+            // convention conversion).
+            auto* saved = static_cast<RE::TESCameraState*>(savedState_);
+            if (saved)
+                pc->SetState(saved);   // explicit: enter the user's free state
+            auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
+            if (fs && haveUserFreePose_) {
+                fs->translation.x = static_cast<float>(userFreePos_[0]);
+                fs->translation.y = static_cast<float>(userFreePos_[1]);
+                fs->translation.z = static_cast<float>(userFreePos_[2]);
+                fs->rotation.y = static_cast<float>(userFreeYawRad_);
+                fs->rotation.x = static_cast<float>(userFreePitchDownRad_);
+            }
+            savedState_ = nullptr;
+            acquired_   = false;
             return;
         }
         auto* saved = static_cast<RE::TESCameraState*>(savedState_);
         if (saved)
-            pc->SetState(saved);
+            pc->SetState(saved);   // M2.3: explicit SetState restore — never
+                                   // depend on the freeze's toggle having
+                                   // happened to land on this state.
         savedState_ = nullptr;
         acquired_   = false;
     });

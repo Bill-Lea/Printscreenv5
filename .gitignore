@@ -55,3 +55,9 @@ src/*.zip
 
 # Release packaging output
 dist/
+
+# Editor/debug backup files
+*.bak
+*.pre-debug.bak
+*.pre-center.bak
+*.pre-pause.bak

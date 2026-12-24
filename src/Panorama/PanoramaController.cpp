@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -225,6 +226,7 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
             cfg.minimumOverlap = req.minimumOverlapPercent / 100.0;
             cfg.centerPitchDeg = 0.0;
             cfg.hfovDeg = 0.0;   // live game FOV
+            cfg.freezeSimulation = req.freezeSimulation;   // M1 (§4.5)
             SetStatus("Capturing", "planning");
             g.progress = 0.02f;
             if (!PanoramaCapture::Start(cfg, token)) {
@@ -248,6 +250,26 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
             }
             g.ownsCamera = false;   // camera and UI restored by the capture stage
             payload["sourceFrames"] = cp.capturesDone;
+            // M1 (§4.5): report what the freeze actually achieved — never
+            // silently default (assessment recommendation 3). FreezeDiag.json
+            // holds the full evidence; the payload carries the headline.
+            if (req.freezeSimulation) {
+                payload["freezeSimulationRequested"] = true;
+                const fs::path diag = dir / L"Diagnostics" / L"FreezeDiag.json";
+                if (fs::exists(diag)) {
+                    payload["freezeDiagnostics"] = U8(diag);
+                    std::ifstream in(diag, std::ios::binary);
+                    std::stringstream ss;
+                    ss << in.rdbuf();
+                    json fd = json::parse(ss.str(), nullptr, false);
+                    if (!fd.is_discarded() && fd.contains("freezeCallExecuted")) {
+                        payload["freezeCallExecuted"] = fd.value("freezeCallExecuted", false);
+                        payload["freeStateDropped"] = fd.value("freeStateDropped", false);
+                        if (!fd.value("freezeCallExecuted", false))
+                            warnings.push_back("SIMULATION_FREEZE_NOT_ENGAGED");
+                    }
+                }
+            }
             if (!cp.succeeded) {
                 if (cp.error == "CANCELLED" || token->IsCancelled()) {
                     removeDirOnExit = !req.keepSourceImages;

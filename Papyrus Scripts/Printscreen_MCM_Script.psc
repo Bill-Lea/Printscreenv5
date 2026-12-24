@@ -46,6 +46,7 @@ int oidPanoWidth
 int oidPanoType
 int oidPanoEdgeFill
 int oidPanoKeep
+int oidPanoFreeze
 int oidPanoKey
 int oidPanoCancel
 
@@ -594,6 +595,7 @@ Event OnPageReset(string pagename)
         AddHeaderOption("Options")
         oidPanoEdgeFill = AddToggleOption("Edge fill (content-aware)", MainQuest.PanoramaEdgeFill, editFlag)
         oidPanoKeep = AddToggleOption("Keep source images", MainQuest.PanoramaKeepSources, editFlag)
+        oidPanoFreeze = AddToggleOption("Freeze simulation (NPCs/physics)", MainQuest.PanoramaFreezeSim, editFlag)
         oidPanoKey = AddKeyMapOption("Take Panorama Key", MainQuest.Key_TakePanorama, OPTION_FLAG_WITH_UNMAP)
         AddEmptyOption()
         AddHeaderOption("Status")
@@ -676,13 +678,15 @@ Event OnOptionHighlight(int option)
     elseif (option == oidPanoProjection)
         SetInfoText("Equirectangular: standard 360 viewer format. Cylindrical: less vertical stretch, < 180 deg vertically. Rectilinear: straight lines stay straight, < 180 deg both ways.")
     elseif (option == oidPanoWidth)
-        SetInfoText("Output width. The height follows from the coverage. Wider than the captured detail adds pixels but no detail (the stitch report warns about it).")
+        SetInfoText("Output width. The height follows from the coverage. Wider than the captured detail adds pixels but no detail (the stitch report warns about it). Density rule of thumb: source px/deg is roughly width x 0.55 / horizontal degrees, so 8192 at 360 deg is only ~12.5 px/deg - increase width for wider coverage to keep detail.")
     elseif (option == oidPanoType)
         SetInfoText("PNG and TIF keep transparency for any uncovered areas. JPG and BMP have no transparency: uncovered areas become black.")
     elseif (option == oidPanoEdgeFill)
         SetInfoText("Fills small uncovered gaps with content-aware PatchMatch (at most 5% of the image). Filled pixels are counted in the panorama's .json file. Off = gaps stay transparent.")
     elseif (option == oidPanoKeep)
         SetInfoText("Keep the captured source frames (Source folder) after a successful panorama. Off = they are deleted to save space.")
+    elseif (option == oidPanoFreeze)
+        SetInfoText("Attempt to freeze the world simulation (NPCs, physics) during the capture, like console tfc with frozen time. Does not remove TAA/exposure effects. The run writes a FreezeDiag.json report with the measured outcome.")
     elseif (option == oidPanoKey)
         SetInfoText("Press to take a panorama with these settings; press again while it runs to cancel. Keep still until the camera stops moving.")
     elseif (option == oidPanoCancel)
@@ -724,6 +728,9 @@ Event OnOptionSelect(int option)
     elseif (option == oidPanoKeep)
         MainQuest.PanoramaKeepSources = !MainQuest.PanoramaKeepSources
         SetToggleOptionValue(option, MainQuest.PanoramaKeepSources, false)
+    elseif (option == oidPanoFreeze)
+        MainQuest.PanoramaFreezeSim = !MainQuest.PanoramaFreezeSim
+        SetToggleOptionValue(option, MainQuest.PanoramaFreezeSim, false)
     elseif (option == oidPanoCancel)
         Printscreen_Formula_script.CancelPanorama()
         Debug.Notification("Cancelling panorama...")

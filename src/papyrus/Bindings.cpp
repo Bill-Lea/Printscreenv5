@@ -579,7 +579,8 @@ static std::string TakePanorama(RE::StaticFunctionTag*,
                                 int a_projection,
                                 int a_outputWidth,
                                 bool a_keepSourceImages,
-                                bool a_edgeFill)
+                                bool a_edgeFill,
+                                bool a_freezeSimulation)
 {
     try {
         if (!CaptureSession::GetSingleton().IsIdle())
@@ -600,6 +601,7 @@ static std::string TakePanorama(RE::StaticFunctionTag*,
         r.outputWidth = a_outputWidth > 0 ? a_outputWidth : 8192;
         r.keepSourceImages = a_keepSourceImages;
         r.edgeFill = a_edgeFill;
+        r.freezeSimulation = a_freezeSimulation;   // M1 (§4.5)
 
         const std::uint32_t seq = ++g_captureSequence;
         const std::string rejected = PanoramaController::Start(

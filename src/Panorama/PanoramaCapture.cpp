@@ -1,6 +1,7 @@
 #include "PCH.h"
 #include "Panorama/PanoramaCapture.h"
 #include "Panorama/PanoramaCamera.h"
+#include "Panorama/PanoramaFreeze.h"
 #include "Panorama/PanoramaUIGuard.h"
 #include "Panorama/PanoramaScanPlanner.h"
 #include "Panorama/GameThread.h"
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #pragma comment(lib, "dxgi.lib")
 
@@ -381,7 +383,8 @@ namespace
                                   double a_reqYawDeg, double a_reqPitchDeg,
                                   std::uint32_t a_w, std::uint32_t a_h,
                                   long long a_timestampMs,
-                                  const std::string& a_backend)
+                                  const std::string& a_backend,
+                                  bool a_simulationFrozen)
     {
         // R columns = [fwd, up, right]; world axes as row-major 3x3.
         double R[3][3] = {
@@ -459,6 +462,7 @@ namespace
           << ",\"pixelFormat\":\"B8G8R8A8\""
           << ",\"colorSpace\":\"sRGB (assumed; DWM composition)\""
           << ",\"backend\":\"" << a_backend << "\""
+          << ",\"simulationFrozen\":" << (a_simulationFrozen ? "true" : "false")
           << ",\"showMenus\":" << (a_cam.showMenus ? "true" : "false")
           << "}";
         return j.str();
@@ -488,7 +492,15 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
         const auto srcDir = base / L"Source";
         const auto diagDir = base / L"Diagnostics";
 
+        // M1 cleanup flag: set once the freeze is engaged so every
+        // failure path releases it (declared OUTSIDE the try so the
+        // exception-path fail() call never sees a dangling reference).
+        bool freezeEngagedCleanup = false;
+
         auto fail = [&](const std::string& code) {
+            // M1: never leave the simulation frozen on a failure path.
+            if (freezeEngagedCleanup)
+                PanoramaFreeze::Release();
             {
                 std::lock_guard lk(g_progressMtx);
                 g_progress.error = code;
@@ -583,7 +595,48 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             }
 
             // ---- Camera ----
+            // M2.1: the freeze engage runs BEFORE Acquire so Acquire takes
+            // ownership of the already-frozen free state. Engage() itself
+            // does the ordered sequence (snapshot pivot → drop free state →
+            // toggle frozen free cam from the normal state → re-seed the
+            // original pivot); no post-hoc reacquire/drop handling remains.
+            // M2.3: the user's ORIGINAL camera state must be snapshotted
+            // BEFORE Engage drops/replaces it — after Engage, "free mode"
+            // is our own frozen state and a snapshot there would misrestore
+            // (the hadFreeState_ misattribution: the pre-M2.3 restore did
+            // nothing because it believed the freeze state was the user's).
             PanoramaCamera cam;
+            if (cfg.freezeSimulation) {
+                if (!cam.SavePreEngageState())
+                    logger::warn("PanoramaCapture: pre-engage state snapshot did not run (restore may be degraded)");
+            }
+            std::vector<PanoramaFreeze::ActorSample> actorsBefore;
+            PanoramaFreeze::Engagement freezeEng;
+            bool freezeEngaged = false;
+            bool freezeDroppedState = false;   // a pre-existing free state was dropped by Engage
+            if (cfg.freezeSimulation) {
+                actorsBefore = PanoramaFreeze::SampleActors(32);
+                freezeEng = PanoramaFreeze::Engage();
+                freezeDroppedState = freezeEng.wasFreeBefore;
+                freezeEngaged = freezeEng.callExecuted && freezeEng.stillFreeCamera
+                                && freezeEng.pivotSeeded;
+                // Release on every failure path if the toggle left free mode
+                // active (the freeze may be on even if seeding missed).
+                freezeEngagedCleanup = freezeEng.callExecuted && freezeEng.stillFreeCamera;
+                if (!freezeEng.callExecuted ||
+                    freezeEng.stillFreeCamera != true ||
+                    freezeEng.pivotSeeded != true) {
+                    logger::warn("PanoramaCapture: freeze engage incomplete: callExecuted={} free={} seeded={} err={}",
+                                 freezeEng.callExecuted, freezeEng.stillFreeCamera,
+                                 freezeEng.pivotSeeded, freezeEng.error);
+                    // Honest metadata: freezeEngaged stays false → every
+                    // frame's simulationFrozen=false. NOT fatal (the M1
+                    // stance: record, don't assume) unless the toggle
+                    // failed outright — then the free state may be gone
+                    // and Acquire re-establishes it unfrozen.
+                }
+            }
+
             if (!cam.Acquire()) {
                 guard.Restore();
                 fail("CAMERA_ACQUIRE_FAILED");
@@ -619,6 +672,11 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             bool   haveBase = false;
             std::size_t prevHash = 0;
             bool        havePrevHash = false;
+            std::uint32_t stagnationStreak = 0;   // identical-frame streak (M2.2: gate enforcing)
+            std::uint32_t stagnationStreakMax = 0; // longest run of identical frames
+
+            // (M2.1: the freeze engage already ran BEFORE cam.Acquire —
+            // see the Camera section above.)
 
             for (std::size_t i = 0; i < plan.captures.size(); ++i) {
                 if (token && token->IsCancelled()) {
@@ -700,19 +758,32 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                 }
                 // 7b: render-stagnation gate (run 6 lesson): a paused game
                 // produces byte-identical frames. Hash pixels; if identical
-                // to the previous frame, the render is frozen — fail loudly.
-                // (Legit identical frames are impossible here: TAA,
-                // animation, water and lighting always vary.)
+                // to the previous frame, the render is frozen.
+                // M2.2: the gate is back to ENFORCING for freeze runs.
+                // In-game verification (2026-12-19, M2.1 build) answered the
+                // M1 Hazard-B question definitively: with the freeze
+                // genuinely engaged (stillFreeCamera + pivotSeeded) the
+                // Desktop Duplication backend still presented distinct
+                // frames every capture (stagnationStreakMax = 0 across the
+                // whole sweep). TAA never fully converges on a real scene
+                // within the settle window, so identical hashes remain a
+                // reliable frozen-render signal in freeze mode too. The
+                // observe-only phase (M2/M2.1) is closed.
                 static_assert(sizeof(size_t) >= 8, "");
                 const std::size_t pxBytes = img.GetPixelsSize();
                 const std::size_t hash = std::hash<std::string_view>{}(
                     std::string_view(reinterpret_cast<const char*>(img.GetPixels()),
                                      std::min<std::size_t>(pxBytes, 1u << 20)));
                 if (havePrevHash && hash == prevHash) {
+                    ++stagnationStreak;
+                    if (stagnationStreak > stagnationStreakMax)
+                        stagnationStreakMax = stagnationStreak;
                     cam.Restore();
                     guard.Restore();
                     fail("RENDER_STAGNATION");
                     return;
+                } else {
+                    stagnationStreak = 0;
                 }
                 prevHash    = hash;
                 havePrevHash = true;
@@ -758,7 +829,10 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                         camState, pin.centerYawDeg + cap.yawDeg, cap.pitchDeg,
                         static_cast<std::uint32_t>(meta.width),
                         static_cast<std::uint32_t>(meta.height), ts,
-                        "DesktopDuplication+ClientCrop"));
+                        "DesktopDuplication+ClientCrop",
+                        // M2.1 honest metadata: re-verify at frame time —
+                        // never report a freeze that is not observably on.
+                        freezeEngaged && PanoramaFreeze::IsFreeCameraMode()));
 
                 {
                     std::lock_guard lk(g_progressMtx);
@@ -767,6 +841,48 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             }
 
             // ---- Restore: camera FIRST, then UI (§12.4.4 / §19) ----
+            // M1: release the freeze BEFORE the camera restore (§19 order:
+            // camera → sim → UI collapses to sim-after-camera here only if
+            // the freeze owns the free state — releasing first avoids a
+            // window where the game simulates while we still hold the UI).
+            if (cfg.freezeSimulation && freezeEngaged) {
+                if (!PanoramaFreeze::Release())
+                    logger::warn("PanoramaCapture: freeze release call did not run");
+            }
+
+            // ---- M1 diagnostics: actor probe after the sweep + report ----
+            if (cfg.freezeSimulation) {
+                const auto actorsAfter = PanoramaFreeze::SampleActors(32);
+                // M2.2: 5.0-unit tolerance — the verified residual idle drift
+                // under tfc-freeze is ~3 units; a real unfreeze shows up in
+                // the hundreds/thousands of units (1468 measured 2026-12-18).
+                const auto delta = PanoramaFreeze::CompareActors(actorsBefore, actorsAfter, 5.0);
+
+                std::ostringstream j;
+                j << "{\"freezeRequested\":true"
+                  << ",\"freezeCallExecuted\":" << (freezeEng.callExecuted ? "true" : "false")
+                  << ",\"stillFreeCameraAfterToggle\":" << (freezeEng.stillFreeCamera ? "true" : "false")
+                  << ",\"pivotSeeded\":" << (freezeEng.pivotSeeded ? "true" : "false")
+                  << ",\"wasFreeBeforeEngage\":" << (freezeDroppedState ? "true" : "false")
+                  << ",\"freeStateDropped\":" << (freezeDroppedState ? "true" : "false")
+                  << ",\"engagementError\":\"" << freezeEng.error << "\""
+                  << ",\"actorsSampledBefore\":" << actorsBefore.size()
+                  << ",\"actorsSampledAfter\":" << actorsAfter.size()
+                  << ",\"actorsMatched\":" << delta.matched
+                  << ",\"actorsMovedBeyondTolerance\":" << delta.moved
+                  << ",\"actorMaxDisplacement\":" << F(delta.maxDisplacement)
+                  << ",\"stagnationStreakMax\":" << stagnationStreakMax
+                  << ",\"stagnationGateMode\":\"enforcing-freeze\""
+                  << ",\"actorsBefore\":" << PanoramaFreeze::SampleJson(actorsBefore)
+                  << ",\"actorsAfter\":" << PanoramaFreeze::SampleJson(actorsAfter)
+                  << "}";
+                WriteTextFile(diagDir / L"FreezeDiag.json", j.str());
+                logger::info("PanoramaCapture: freeze diag: callExecuted={} dropped={} actors matched={} moved={} maxDisp={:.3f} stagnationStreakMax={}",
+                             freezeEng.callExecuted, freezeDroppedState,
+                             delta.matched, delta.moved,
+                             delta.maxDisplacement, stagnationStreakMax);
+            }
+
             cam.Restore();
             guard.Restore();
 

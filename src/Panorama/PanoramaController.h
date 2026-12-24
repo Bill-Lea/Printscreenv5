@@ -47,6 +47,8 @@ public:
         int          outputWidth     = 8192;
         bool         keepSourceImages = false;
         bool         edgeFill        = false;
+        // M1 (spec §4.5): attempt to freeze the simulation during capture.
+        bool         freezeSimulation = false;
     };
 
     enum Status : int

@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Panorama/PanoramaScanPlanner.h"
 #include "Panorama/PanoramaStitchService.h"
 #include "Panorama/PanoramaCPUStitcher.h"
 #include "Panorama/PanoramaGPUStitcher.h"
@@ -99,6 +100,21 @@ namespace
         double centerYaw = 90.0;   // = default hCov/2 when no plan file exists
         double maxAbsPitch = 90.0, vfov = 0.0, hfov = 0.0, minOverlap = 0.0;
         int    projection = -1;   // from the plan, if it records one
+        // Realized capture-centre spans (M3), relative to the domain
+        // centre. The planner insets and refines the outer columns/rows so the
+        // outermost frame centres sit closer to the domain edges than half a
+        // frame; their frustums then reach BEYOND the requested domain
+        // (unavoidable: a pitched rectilinear frame does not cover the domain
+        // corner at a pure half-frame inset). Recorded so the stitcher can
+        // widen its output domain to the realized sweep instead of cropping
+        // the overshoot. Yaw half-span is the grid half-width (symmetric in
+        // both yaw frames); pitch uses the larger side so asymmetric (banded)
+        // row layouts are not under-represented.
+        bool   hasCaptureSpans = false;
+        double realizedYawHalfSpanDeg = 0.0;
+        double realizedPitchHalfSpanDeg = 0.0;
+        // Plan captures as planner Capture structs, for exact re-validation.
+        std::vector<PanoramaScanPlanner::Capture> captures;
     };
 
     double Num(const json& a_j, const char* a_key, double a_def)
@@ -138,6 +154,45 @@ namespace
                 p.projection = static_cast<int>(proj);
             else if (pj->is_number_integer() && pj->get<int>() >= 0 && pj->get<int>() <= 2)
                 p.projection = pj->get<int>();
+        }
+        // Realized capture-centre spans (M3), relative to the domain centre.
+        const auto caps = plan.find("captures");
+        if (caps != plan.end() && caps->is_array() && !caps->empty()) {
+            bool first = true;
+            double yMin = 0.0, yMax = 0.0, pMin = 0.0, pMax = 0.0;
+            for (const auto& c : *caps) {
+                if (!c.is_object())
+                    continue;
+                const double y = Num(c, "yawDeg", 0.0);
+                const double pi = Num(c, "pitchDeg", 0.0);
+                if (first) {
+                    yMin = yMax = y;
+                    pMin = pMax = pi;
+                    first = false;
+                    continue;
+                }
+                yMin = std::min(yMin, y);  yMax = std::max(yMax, y);
+                pMin = std::min(pMin, pi); pMax = std::max(pMax, pi);
+            }
+            if (!first) {
+                p.realizedYawHalfSpanDeg = (yMax - yMin) * 0.5;
+                p.realizedPitchHalfSpanDeg = std::max(std::abs(pMin - p.centerPitch),
+                                                       std::abs(pMax - p.centerPitch));
+                p.hasCaptureSpans = true;
+            }
+        }
+        // Capture list for exact re-validation of widened domains (M3).
+        if (caps != plan.end() && caps->is_array()) {
+            for (const auto& c : *caps) {
+                if (!c.is_object())
+                    continue;
+                PanoramaScanPlanner::Capture kc;
+                kc.yawDeg = Num(c, "yawDeg", 0.0);
+                kc.pitchDeg = Num(c, "pitchDeg", 0.0);
+                kc.row = static_cast<int>(Num(c, "row", 0.0));
+                kc.column = static_cast<int>(Num(c, "column", 0.0));
+                p.captures.push_back(kc);
+            }
         }
         return p;
     }
@@ -412,7 +467,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             }
             if (fs::exists(panoPath) && !opt.overwrite) { finish(false, "OUTPUT_EXISTS"); return; }
 
-            const PlanInfo plan = ReadPlan(diag / L"ScanPlan.json");
+            PlanInfo plan = ReadPlan(diag / L"ScanPlan.json");
             if (!plan.present)
                 warn("PLAN_MISSING", "ScanPlan.json not found or unreadable; using 180x60 defaults");
 
@@ -434,6 +489,81 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             }
 
             PanoramaShared::Domain dom;
+            // ---- M3: stitch the REALIZED sweep, not just the requested box ----
+            // The planner's refined layout puts the outermost capture centres
+            // at most half a frame inside the domain edges, and refinement
+            // pulls them further IN, so those frames' frustums overshoot the
+            // requested coverage on every edge. Cropping the output to the
+            // requested coverage discards that overshoot — the visible
+            // symptom was the bottom-left frame of a two-row panorama
+            // appearing omitted (its outer yaw AND pitch band cropped) and
+            // the output width tracking the request instead of the sweep.
+            // Fix: widen the stitch domain to the realized capture-centre
+            // span + one full FOV (the frames' own reach), then SHRINK the
+            // widening while the planner's exact footprint validation finds
+            // holes: a rectilinear frame falls short of the rectangle corner
+            // where its yaw and pitch reaches meet. The validated result
+            // covers every pixel the sweep actually captured, and no others.
+            if (plan.present && plan.hasCaptureSpans &&
+                plan.hfov > 0.0 && plan.vfov > 0.0) {
+                const double reqH = plan.hCov, reqV = plan.vCov;
+                const double reachH = 2.0 * plan.realizedYawHalfSpanDeg + plan.hfov;
+                const double reachV = 2.0 * plan.realizedPitchHalfSpanDeg + plan.vfov;
+                // Rectilinear needs < 180 on both axes (spec §5); cap the
+                // candidate so a widened domain stays representable.
+                const double capH = (opt.projection == 2 || (opt.projection < 0 && plan.projection == 2))
+                                    ? 179.9 : 360.0;
+                const double capV = (opt.projection == 2 || (opt.projection < 0 && plan.projection == 2))
+                                    ? 179.9 : 180.0;
+                double widenedH = std::min(capH, std::max(reqH, reachH));
+                double widenedV = std::min(capV, std::max(reqV, reachV));
+                if (widenedH > reqH + 1e-9 || widenedV > reqV + 1e-9) {
+                    // Re-validate with the planner's exact metric: captures
+                    // against the candidate domain, shrinking until covered.
+                    PanoramaScanPlanner::Input vin;
+                    vin.hfovDeg = plan.hfov;
+                    vin.vfovDeg = plan.vfov;
+                    vin.minOverlap = plan.minOverlap > 0.0 ? plan.minOverlap : 0.3;
+                    vin.centerPitchDeg = plan.centerPitch;
+                    vin.maxAbsPitchDeg = plan.maxAbsPitch;
+                    vin.validationStepDeg = 0.25;
+                    const auto& caps = plan.captures;
+                    for (int attempt = 0; attempt < 20; ++attempt) {
+                        vin.horizontalCoverageDeg = widenedH;
+                        vin.verticalCoverageDeg = widenedV;
+                        const auto rep = PanoramaScanPlanner::ValidateCoverage(caps, vin);
+                        if (rep.domainCovered && rep.cornersCovered)
+                            break;
+                        // Shrink the widening on the failing axis (both when
+                        // only the corner fails — rectilinear corners).
+                        if (widenedH > reqH)
+                            widenedH = std::max(reqH, widenedH - (reachH - reqH) * 0.1);
+                        if (widenedV > reqV)
+                            widenedV = std::max(reqV, widenedV - (reachV - reqV) * 0.1);
+                        if (widenedH <= reqH + 1e-9 && widenedV <= reqV + 1e-9)
+                            break;
+                    }
+                    if (widenedH > reqH + 1e-9 || widenedV > reqV + 1e-9) {
+                        report["requestedCoverage"] = { { "horizontalCoverageDeg", reqH },
+                                                        { "verticalCoverageDeg", reqV } };
+                        report["realizedSweep"] = { { "horizontalCoverageDeg", widenedH },
+                                                  { "verticalCoverageDeg", widenedV } };
+                        logger::info("PanoramaStitch: widening domain to the realized sweep: "
+                                     "yaw {} -> {} deg, pitch {} -> {} deg",
+                                     reqH, widenedH, reqV, widenedV);
+                        warn("DOMAIN_WIDENED_TO_REALIZED_SWEEP",
+                             "the sweep covered more than the requested " +
+                             std::to_string(static_cast<int>(reqH)) + " x " +
+                             std::to_string(static_cast<int>(reqV)) +
+                             " degrees; the output covers the validated realized sweep (" +
+                             std::to_string(static_cast<int>(widenedH)) + " x " +
+                             std::to_string(static_cast<int>(widenedV)) +
+                             ") so no captured pixels are cropped");
+                        plan.hCov = widenedH;
+                        plan.vCov = widenedV;
+                    }
+                }
+            }
             dom.hCov = plan.hCov;
             dom.vCov = plan.vCov;
             dom.yawCenterDeg = plan.centerYaw;   // world heading the sweep was centred on

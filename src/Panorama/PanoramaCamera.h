@@ -71,6 +71,26 @@ public:
     // Idempotent restore of the pre-acquire camera state.
     void Restore();
 
+    // M2.3: snapshot the user's ORIGINAL camera state BEFORE
+    // PanoramaFreeze::Engage() runs. Engage drops a user free state and
+    // re-enters free mode itself, so a snapshot taken at Acquire() time
+    // would record OUR frozen free state, never the user's (this is the
+    // hadFreeState_ misattribution: Acquire saw Engage's free state and
+    // "restored" nothing). Call this BEFORE Engage(); Acquire/Restore then
+    // treat this snapshot — not the freeze's state — as the restore target.
+    // Saves the current state object (SetState restore) plus, when the user
+    // was already free-flying ("tfc"), their free-cam pose, which Restore
+    // re-seeds verbatim.
+    bool SavePreEngageState(std::uint32_t a_timeoutMs = 2000);
+
+    // Re-push + re-seed the free state after an EXTERNAL call dropped it
+    // (M1: ToggleFreeCameraMode(true) may toggle the state away rather than
+    // only freeze time — console "tfc" semantics; observed, not assumed).
+    // Same seeding as Acquire, from the CURRENT live camera transform, so the
+    // pivot stays where the (possibly re-pushed) camera is. Returns false if
+    // the re-push or seeding failed.
+    bool ReacquireAfterExternalDrop(std::uint32_t a_timeoutMs = 2000);
+
     bool IsAcquired() const { return acquired_; }
 
     // World heading / pitch (degrees, measured convention) of the live
@@ -95,9 +115,29 @@ private:
     double seededYawDeg_{ 0 };
     double seededPitchDeg_{ 0 };
 
+    // Pivot locked at Acquire (§4.2). ReacquireAfterExternalDrop re-seeds
+    // THIS position, never the live camera's (a dropped free state may have
+    // snapped the view camera back to the player — re-reading it would move
+    // the pivot and defeat the pivot-drift gate).
+    double pivot_[3]{ 0, 0, 0 };
+
     // Saved pre-acquire state for restoration.
     void*   savedState_{ nullptr };   // RE::TESCameraState* (opaque; typed in .cpp)
     bool    hadFreeState_{ false };
     bool    acquired_{ false };
     bool    restored_{ false };
+
+    // M2.3 pre-Engage snapshot: true once SavePreEngageState ran. While
+    // set, Acquire/ReacquireAfterExternalDrop never overwrite savedState_/
+    // hadFreeState_ — the state they observe is our own freeze, not the
+    // user's.
+    bool    preEngageCaptured_{ false };
+
+    // User's free-cam pose at snapshot time (hadFreeState_ true): restored
+    // verbatim so "tfc" users return to their own viewpoint instead of our
+    // last sweep orientation.
+    bool    haveUserFreePose_{ false };
+    double  userFreePos_[3]{ 0, 0, 0 };
+    double  userFreeYawRad_{ 0 };      // rotation.y as-is
+    double  userFreePitchDownRad_{ 0 }; // rotation.x as-is (positive DOWN)
 };
