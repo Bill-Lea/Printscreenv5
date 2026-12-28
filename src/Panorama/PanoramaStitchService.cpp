@@ -1055,7 +1055,6 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "remainingUncoveredPixelCount", remaining },
                     { "durationsMs", report.value("timings", json::object()) }
                 };
-                (void)kModes;   // removed subsystem; keep the symbol table out
                 m["coverage"] = {
                     { "method", "overscan" },
                     { "syntheticFillUsed", false },
