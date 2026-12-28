@@ -1,6 +1,8 @@
 #include "PCH.h"
 #include "Panorama/PanoramaCamera.h"
 #include "Panorama/GameThread.h"
+#include <chrono>
+#include <thread>
 
 // ============================================================
 // PanoramaCamera (spec §9, §4.2) — implementation
@@ -295,39 +297,54 @@ void PanoramaCamera::Restore()
     if (restored_ || !acquired_)
         return;
 
-    GameThread::RunOnMainThread([this]() {
-        auto* pc = RE::PlayerCamera::GetSingleton();
-        if (!pc)
-            return;
-        if (hadFreeState_) {
-            // M2.3: the user was free-flying ("tfc") before the engage.
-            // PanoramaFreeze::Release() has already toggled the frozen free
-            // cam off, so free mode is gone — explicitly re-enter the saved
-            // free state and re-seed the SAVED user pose verbatim
-            // (position + rotation as read at SavePreEngageState; no
-            // convention conversion).
+    restored_ = true;   // set first: a marshalling failure must not leave us
+                        // "acquired" with no restore ever retried
+    // The restore must survive a hitch (loading screen, menu transition):
+    // RunOnMainThread gives up after its timeout, and a single miss left the
+    // free camera active forever ("exit does not reset camera"). Retry
+    // until the main thread has drained our task or the budget is spent.
+    constexpr int      kMaxAttempts = 5;
+    constexpr uint32_t kAttemptMs   = 4000;
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        const bool ok = GameThread::RunOnMainThread([this]() {
+            auto* pc = RE::PlayerCamera::GetSingleton();
+            if (!pc)
+                return;
+            if (hadFreeState_) {
+                // M2.3: the user was free-flying ("tfc") before the engage.
+                // PanoramaFreeze::Release() has already toggled the frozen free
+                // cam off, so free mode is gone - explicitly re-enter the saved
+                // free state and re-seed the SAVED user pose verbatim
+                // (position + rotation as read at SavePreEngageState; no
+                // convention conversion).
+                auto* saved = static_cast<RE::TESCameraState*>(savedState_);
+                if (saved)
+                    pc->SetState(saved);   // explicit: enter the user's free state
+                auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
+                if (fs && haveUserFreePose_) {
+                    fs->translation.x = static_cast<float>(userFreePos_[0]);
+                    fs->translation.y = static_cast<float>(userFreePos_[1]);
+                    fs->translation.z = static_cast<float>(userFreePos_[2]);
+                    fs->rotation.y = static_cast<float>(userFreeYawRad_);
+                    fs->rotation.x = static_cast<float>(userFreePitchDownRad_);
+                }
+                savedState_ = nullptr;
+                acquired_   = false;
+                return;
+            }
             auto* saved = static_cast<RE::TESCameraState*>(savedState_);
             if (saved)
-                pc->SetState(saved);   // explicit: enter the user's free state
-            auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
-            if (fs && haveUserFreePose_) {
-                fs->translation.x = static_cast<float>(userFreePos_[0]);
-                fs->translation.y = static_cast<float>(userFreePos_[1]);
-                fs->translation.z = static_cast<float>(userFreePos_[2]);
-                fs->rotation.y = static_cast<float>(userFreeYawRad_);
-                fs->rotation.x = static_cast<float>(userFreePitchDownRad_);
-            }
+                pc->SetState(saved);   // M2.3: explicit SetState restore - never
+                                       // depend on the freeze's toggle having
+                                       // happened to land on this state.
             savedState_ = nullptr;
             acquired_   = false;
+        }, kAttemptMs);
+        if (ok)
             return;
-        }
-        auto* saved = static_cast<RE::TESCameraState*>(savedState_);
-        if (saved)
-            pc->SetState(saved);   // M2.3: explicit SetState restore — never
-                                   // depend on the freeze's toggle having
-                                   // happened to land on this state.
-        savedState_ = nullptr;
-        acquired_   = false;
-    });
-    restored_ = true;
+        logger::warn("PanoramaCamera: restore marshalling failed (attempt {}/{}) - retrying",
+                     attempt, kMaxAttempts);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    logger::error("PanoramaCamera: restore could not run on the main thread; camera may remain in free mode");
 }

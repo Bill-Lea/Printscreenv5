@@ -5,9 +5,13 @@
 // ============================================================
 // Ignored menu list
 // ============================================================
+// NOTE: "Main Menu" is deliberately NOT ignored: it only opens while a
+// capture is running when the player quits to the main menu, and with the
+// capture token armed (panorama runs arm it too) that must cancel the
+// run cleanly instead of leaving the camera free across the menu.
 const std::set<std::string> MenuEventSink::kIgnoredMenus = {
     "Console", "Console Native UI Menu", "TweenMenu", "Fader Menu",
-    "LoadWaitSpinner", "Cursor Menu", "HUD Menu", "Main Menu",
+    "LoadWaitSpinner", "Cursor Menu", "HUD Menu",
     "Loading Menu", "Mist Menu", "Overlay Menu",
     "Overlay Interaction Menu", "Debug Text Menu", "Safety Zone Menu"
 };

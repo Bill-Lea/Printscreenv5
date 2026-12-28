@@ -497,6 +497,7 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             // it was already released or never engaged).
             if (!PanoramaFreeze::Release())
                 logger::error("PanoramaCapture: freeze release did not run - the world may still be frozen");
+            MenuEventSink::GetSingleton()->ClearCaptureToken();
             {
                 std::lock_guard lk(g_progressMtx);
                 g_progress.error = code;
@@ -507,6 +508,7 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             logger::error("PanoramaCapture: failed: {}", code);
         };
         auto finish = [&]() {
+            MenuEventSink::GetSingleton()->ClearCaptureToken();
             {
                 std::lock_guard lk(g_progressMtx);
                 g_progress.running = false;
@@ -621,6 +623,17 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                 fail("UI_SUPPRESSION_FAILED");
                 return;
             }
+
+            // Arm the sink's cancel token (photo captures do this at
+            // Bindings.cpp; panorama runs never did). Without it, opening a
+            // pause menu mid-sweep hit the sink's "no active token" branch:
+            // it restored the UI (fighting our guard's re-hide loop) without
+            // cancelling, the MCM page the user tried to click Cancel in was
+            // force-hidden by the guard, and the run eventually failed with
+            // UI_VISIBILITY_CHANGED instead of a clean cancel. With the token
+            // armed, a pause menu (MCM, inventory, map...) or the Main Menu
+            // (quit to menu) cancels the run cleanly at the next frame gate.
+            MenuEventSink::GetSingleton()->SetCaptureToken(token);
 
             // ---- Unpause (run 6 fix): close pausing menus (MCM et al.) ----
             ClosePausingMenus();
