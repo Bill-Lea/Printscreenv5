@@ -542,6 +542,8 @@ std::string ToJson(const Plan& a_plan, const Input& a_in)
       << ",\"sourceHeight\":" << a_in.sourceHeight
       << ",\"outputWidth\":" << a_in.outputWidth
       << ",\"maxAbsPitchDeg\":" << F(a_in.maxAbsPitchDeg)
+      << ",\"requestedHorizontalCoverageDeg\":" << F(a_in.requestedHCovDeg)
+      << ",\"requestedVerticalCoverageDeg\":" << F(a_in.requestedVCovDeg)
       << "}";
     j << ",\"captureCount\":" << a_plan.captures.size()
       << ",\"yawColumns\":" << a_plan.yawColumns

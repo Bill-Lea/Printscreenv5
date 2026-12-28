@@ -558,13 +558,57 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             pin.centerPitchDeg        = cfg.centerPitchDeg;
             pin.sourceWidth           = cfg.sourceWidth  ? cfg.sourceWidth  : region.w;
             pin.sourceHeight          = cfg.sourceHeight ? cfg.sourceHeight : region.h;
-            const auto plan = PanoramaScanPlanner::MakePlan(pin);
-            WriteTextFile(diagDir / L"ScanPlan.json",
-                          PanoramaScanPlanner::ToJson(plan, pin));
-            if (!plan.valid) {
-                fail("PLANNING_FAILED: " + plan.errorMessage);
+
+            // ---- M2.4/M2.5 GCPA: plan the ACQUISITION domain ----
+            // The user's exact angular box (requested domain) is preserved
+            // verbatim; the planner expands it by the projection-aware
+            // overscan margin (alignment allowance + blend boundary +
+            // resampling support + configurable safety floor) and grids the
+            // expanded region. The stitcher validates the REQUESTED region
+            // separately and fails on any uncovered pixel there.
+            //
+            // Blend boundary: the feather half-width is 25% of the frame's
+            // small side (PrepareSources default), i.e. source rows/cols at
+            // the frame edge contribute with near-zero weight. Convert the
+            // worst-case feather px to an angular margin with the output
+            // px-per-degree of the requested domain (outputWidth is the
+            // equirect convention even for other projections here — the
+            // term is small and this is an upper bound).
+            // Resampling: bilinear half-support = 1 output px.
+            const std::uint32_t outW = 8192;   // planner pin default; refined by the stitcher
+            const double pxPerDegH = outW / std::max(1.0, cfg.horizontalCoverageDeg);
+            const double featherPx = 0.25 * static_cast<double>(
+                std::min(region.w ? region.w : 1080, region.h ? region.h : 1920));
+            PanoramaScanPlanner::AcquisitionRequest areq;
+            areq.input = pin;
+            areq.overscan.alignmentAllowanceDeg = 0.25;   // measured pose residual budget (M3 corpora)
+            areq.overscan.blendBoundaryDeg = featherPx / std::max(1.0, pxPerDegH);
+            areq.overscan.resampleSupportDeg = 1.0 / std::max(1.0, pxPerDegH);
+            areq.overscan.safetyMarginDeg = 0.5;
+            if (cfg.disableOverscan) {
+                // Explicit escape hatch (diagnostics only): behave exactly
+                // like the pre-M2.4 planner.
+                areq.overscan = PanoramaScanPlanner::OverscanPolicy{};
+                areq.overscan.alignmentAllowanceDeg = 0.0;
+                areq.overscan.safetyMarginDeg = 0.0;
+            }
+            const auto acq = PanoramaScanPlanner::PlanAcquisition(areq);
+            if (!acq.valid) {
+                fail("PLANNING_FAILED: " + acq.errorMessage);
                 return;
             }
+            const auto plan = acq.grid;
+            pin.horizontalCoverageDeg = acq.acquisitionHCovDeg;
+            pin.verticalCoverageDeg   = acq.acquisitionVCovDeg;
+            pin.requestedHCovDeg      = cfg.horizontalCoverageDeg;
+            pin.requestedVCovDeg      = cfg.verticalCoverageDeg;
+            WriteTextFile(diagDir / L"ScanPlan.json",
+                          PanoramaScanPlanner::ToJson(plan, pin));
+            logger::info("PanoramaCapture: acquisition plan: requested {:.2f}x{:.2f} deg -> "
+                         "acquisition {:.2f}x{:.2f} deg (margins {:.2f}/{:.2f}), {} captures",
+                         cfg.horizontalCoverageDeg, cfg.verticalCoverageDeg,
+                         acq.acquisitionHCovDeg, acq.acquisitionVCovDeg,
+                         acq.marginHDeg, acq.marginVDeg, plan.captures.size());
             {
                 std::lock_guard lk(g_progressMtx);
                 g_progress.captureTotal =
@@ -684,13 +728,36 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             // (M2.1: the freeze engage already ran BEFORE cam.Acquire —
             // see the Camera section above.)
 
-            for (std::size_t i = 0; i < plan.captures.size(); ++i) {
+            // ---- M2.7: in-session recovery state ----
+            // The capture list may GROW after the sweep: a lightweight
+            // geometric coverage validation (actual orientations vs the
+            // REQUESTED domain) runs while the freeze is still held; any
+            // gap triggers targeted recovery captures appended to the
+            // list, bounded by cfg.maxRecoveryAttempts. All recovery
+            // frames ride the SAME freeze session (M2.8: never mix scene
+            // states; if the freeze is not observably active, recovery is
+            // refused and the gap is reported).
+            std::vector<PanoramaScanPlanner::Capture> captureList = plan.captures;
+            std::size_t captureListIndex = 0;
+            std::uint32_t nextFrameIndex = 1;   // 1-based, continues across recovery
+            std::vector<PanoramaScanPlanner::Capture> realized;   // ACTUAL orientations
+            std::uint32_t recoveryAttempts = 0;
+            const std::uint32_t maxRecovery = cfg.maxRecoveryAttempts;
+            bool predictedCoverageOk = false;
+            PanoramaScanPlanner::CoverageReport predictedReport;
+            std::string recoveryRefusal;
+
+            for (;;) {
+            while (captureListIndex < captureList.size()) {
                 if (token && token->IsCancelled()) {
                     restoreAll();
                     fail("CANCELLED");
                     return;
                 }
-                const auto& cap = plan.captures[i];
+                const auto& cap = captureList[captureListIndex];
+                const std::uint32_t frameIndex = nextFrameIndex;
+                ++captureListIndex;
+                ++nextFrameIndex;
 
                 // 1-2: aim + settle (frames keep rendering: worker thread)
                 if (!cam.AimTo(pin.centerYawDeg + cap.yawDeg, cap.pitchDeg)) {
@@ -801,10 +868,10 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                     return;
                 }
 
-                // 8-10: store PNG + JSON
+                // Frame indices are no longer plan indices (recovery frames
+                // append); number sequentially from nextFrameIndex.
                 wchar_t name[32];
-                swprintf_s(name, L"Frame%04u.png",
-                           static_cast<unsigned>(i + 1));
+                swprintf_s(name, L"Frame%04u.png", frameIndex);
                 const auto pngPath = srcDir / name;
                 const auto enc = encoder.Encode(img, pngPath, token);
                 if (!enc.success) {
@@ -813,6 +880,13 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                                                     : "ENCODE_FAILED");
                     return;
                 }
+
+                // M2.5: record the ACTUAL orientation of every captured
+                // image (mandate: record actual orientations; the planner
+                // grid is only the plan).
+                realized.push_back(PanoramaScanPlanner::Capture{
+                    pin.centerYawDeg + cap.yawDeg, cap.pitchDeg,
+                    cap.row, cap.column });
 
                 // M2.1 honest metadata: re-verify at frame time —
                 // never report a freeze that is not observably on.
@@ -824,10 +898,9 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                     std::chrono::system_clock::now().time_since_epoch())
                     .count();
                 wchar_t jsonName[32];
-                swprintf_s(jsonName, L"Frame%04u.json",
-                           static_cast<unsigned>(i + 1));
+                swprintf_s(jsonName, L"Frame%04u.json", frameIndex);
                 WriteTextFile(srcDir / jsonName,
-                    FrameMetadataJson(static_cast<std::uint32_t>(i + 1),
+                    FrameMetadataJson(frameIndex,
                         camState, pin.centerYawDeg + cap.yawDeg, cap.pitchDeg,
                         static_cast<std::uint32_t>(meta.width),
                         static_cast<std::uint32_t>(meta.height), ts,
@@ -838,7 +911,102 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                     std::lock_guard lk(g_progressMtx);
                     ++g_progress.capturesDone;
                 }
+            }   // while (captureListIndex < captureList.size())
+
+            // ---- M2.7: lightweight geometric coverage validation (GCPA) ----
+            // While the freeze is still held (camera still owned), validate
+            // the REALIZED orientations against the REQUESTED domain with the
+            // planner's exact footprint metric. On gaps, compute targeted
+            // recovery captures and append them (bounded loop) instead of
+            // failing late at stitch time. This is cheap (pure math, no
+            // image work) and separates geometric verification from the
+            // expensive final stitch (M2.8).
+            {
+                PanoramaScanPlanner::Input rin = pin;
+                rin.horizontalCoverageDeg = cfg.horizontalCoverageDeg;
+                rin.verticalCoverageDeg   = cfg.verticalCoverageDeg;
+                for (;;) {
+                    predictedReport = PanoramaScanPlanner::ValidateCoverage(realized, rin);
+                    predictedCoverageOk = predictedReport.domainCovered &&
+                                          predictedReport.cornersCovered;
+                    if (predictedCoverageOk || recoveryAttempts >= maxRecovery)
+                        break;
+                    // Recovery requires the preserved scene state: the same
+                    // freeze session as the original sweep (M2.8).
+                    if (cfg.freezeSimulation && !PanoramaFreeze::IsFrozen()) {
+                        recoveryRefusal = "SCENE_STATE_LOST";
+                        break;
+                    }
+                    // Targeted recovery captures: the planner re-grids the
+                    // REQUESTED domain with the realized frames PLUS one
+                    // new frame per uncovered sample cluster — here we use
+                    // the uncovered samples directly: each becomes a capture
+                    // aimed at its (yaw, pitch), relative to the domain centre.
+                    // Bound the batch (the samples are the first 32 only,
+                    // clustered by coarse yaw/pitch buckets).
+                    std::vector<std::pair<int,int>> buckets;
+                    std::vector<PanoramaScanPlanner::Capture> targets;
+                    for (const auto& s : predictedReport.uncoveredSamples) {
+                        const int by = int(std::round(s.first / std::max(1.0, pin.hfovDeg * 0.5)));
+                        const int bp = int(std::round(s.second / std::max(1.0, pin.vfovDeg * 0.5)));
+                        bool dup = false;
+                        for (const auto& b : buckets)
+                            if (b.first == by && b.second == bp) { dup = true; break; }
+                        if (dup)
+                            continue;
+                        buckets.emplace_back(by, bp);
+                        PanoramaScanPlanner::Capture t;
+                        t.yawDeg = s.first;      // relative to centerYaw (AimTo adds it)
+                        t.pitchDeg = s.second;
+                        t.row = -1; t.column = -1;   // recovery frame
+                        targets.push_back(t);
+                        if (targets.size() >= 16)
+                            break;
+                    }
+                    if (targets.empty())
+                        break;
+                    ++recoveryAttempts;
+                    logger::info("PanoramaCapture: recovery attempt {}: {} targeted captures",
+                                 recoveryAttempts, targets.size());
+                    {
+                        std::lock_guard lk(g_progressMtx);
+                        g_progress.captureTotal =
+                            static_cast<std::uint32_t>(realized.size() + targets.size());
+                    }
+                    for (const auto& t : targets)
+                        captureList.push_back(t);
+                }
+                // Diagnostic record of the geometric verdict + recovery.
+                {
+                    std::ostringstream j;
+                    j << "{\"requestedHorizontalCoverageDeg\":" << F(cfg.horizontalCoverageDeg)
+                      << ",\"requestedVerticalCoverageDeg\":" << F(cfg.verticalCoverageDeg)
+                      << ",\"acquisitionHorizontalCoverageDeg\":" << F(pin.horizontalCoverageDeg)
+                      << ",\"acquisitionVerticalCoverageDeg\":" << F(pin.verticalCoverageDeg)
+                      << ",\"overscanMarginHDeg\":" << F(plan.marginHDeg)
+                      << ",\"overscanMarginVDeg\":" << F(plan.marginVDeg)
+                      << ",\"predictedDomainCovered\":" << (predictedReport.domainCovered ? "true" : "false")
+                      << ",\"predictedCornersCovered\":" << (predictedReport.cornersCovered ? "true" : "false")
+                      << ",\"predictedUncoveredSamples\":" << predictedReport.uncoveredCount
+                      << ",\"recoveryAttempts\":" << recoveryAttempts
+                      << ",\"recoveryRefusal\":\"" << recoveryRefusal << "\""
+                      << ",\"plannedFrames\":" << plan.captures.size()
+                      << ",\"totalFrames\":" << realized.size() + (captureList.size() - captureListIndex)
+                      << "}";
+                    WriteTextFile(diagDir / L"CoveragePrediction.json", j.str());
+                }
+                if (!predictedCoverageOk) {
+                    // The stitcher will still hard-fail on any real gap
+                    // (INCOMPLETE_COVERAGE); here we log the honest state
+                    // early so the user sees it in the diagnostics.
+                    logger::warn("PanoramaCapture: predicted coverage incomplete after {} recovery "
+                                 "attempts ({} uncovered samples){}", recoveryAttempts,
+                                 predictedReport.uncoveredCount,
+                                 recoveryRefusal.empty() ? "" :
+                                 std::string(" — recovery refused: ") + recoveryRefusal);
+                }
             }
+            }   // for(;;) capture/recovery outer loop
 
             // ---- M1 diagnostics: actor probe after the sweep + report ----
             // Probed while still frozen: after the release the actors are
@@ -856,8 +1024,8 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                   << ",\"stillFreeCameraAfterToggle\":" << (freezeEng.stillFreeCamera ? "true" : "false")
                   << ",\"timeFrozen\":" << (freezeEng.timeFrozen ? "true" : "false")
                   << ",\"framesFrozen\":" << framesFrozen
-                  << ",\"framesTotal\":" << plan.captures.size()
-                  << ",\"freezeHeldForAllFrames\":" << (freezeEngaged && framesFrozen == plan.captures.size() ? "true" : "false")
+                  << ",\"framesTotal\":" << realized.size()
+                  << ",\"freezeHeldForAllFrames\":" << (freezeEngaged && framesFrozen == realized.size() ? "true" : "false")
                   << ",\"pivotSeeded\":" << (freezeEng.pivotSeeded ? "true" : "false")
                   << ",\"wasFreeBeforeEngage\":" << (freezeDroppedState ? "true" : "false")
                   << ",\"freeStateDropped\":" << (freezeDroppedState ? "true" : "false")

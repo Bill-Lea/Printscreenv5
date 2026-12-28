@@ -64,6 +64,12 @@ namespace PanoramaScanPlanner
         std::uint32_t maxRefinements  = 8;
         // Camera pitch limit (Phase 2, ±85 until T1.6 measures it).
         double maxAbsPitchDeg         = 85.0;
+        // M2.5 GCPA: when this input describes an ACQUISITION domain
+        // (gridded via PlanAcquisition, overscan > 0), the exact
+        // user-requested region the output must cover. 0 = the input
+        // domain IS the requested domain (plain MakePlan call).
+        double requestedHCovDeg       = 0.0;
+        double requestedVCovDeg       = 0.0;
     };
 
     struct Capture

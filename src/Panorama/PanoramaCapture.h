@@ -54,6 +54,13 @@ public:
         double centerPitchDeg        = 0.0;
         // 0 = read live FOV from GameCamera at start
         double hfovDeg               = 0.0;
+        // M2.4 GCPA diagnostics escape hatch: plan the requested domain
+        // verbatim (pre-M2.4 behaviour). Never used by the controller;
+        // lets A/B runs isolate overscan effects from a corpus.
+        bool   disableOverscan      = false;
+        // M2.7 GCPA: bound on in-session targeted recovery capture batches
+        // after a failed geometric coverage prediction (default 2).
+        std::uint32_t maxRecoveryAttempts = 2;
         std::uint32_t sourceWidth    = 0;   // 0 = detect from first frame
         std::uint32_t sourceHeight   = 0;
         std::uint32_t settleMs       = 250; // per-orientation settle (§12.1.4)

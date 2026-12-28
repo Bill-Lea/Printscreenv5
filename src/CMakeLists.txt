@@ -305,6 +305,18 @@ if(PRINTSCREEN_BUILD_TESTS)
   target_compile_features(gcpa_planner_tests PRIVATE cxx_std_20)
   set_target_properties(gcpa_planner_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+  # Real-corpus replay (M2.7 geometric prediction vs realized orientations).
+  # Needs nlohmann_json from vcpkg — only built when tests are requested.
+  find_package(nlohmann_json CONFIG REQUIRED)
+  add_executable(gcpa_corpus_test "${PROJ_ROOT}/tests/gcpa_corpus_test.cpp"
+                 "${CMAKE_CURRENT_LIST_DIR}/Panorama/PanoramaScanPlanner.cpp")
+  target_include_directories(gcpa_corpus_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/.."
+                                                 "${CMAKE_CURRENT_LIST_DIR}")
+  target_link_libraries(gcpa_corpus_test PRIVATE nlohmann_json::nlohmann_json)
+  target_compile_features(gcpa_corpus_test PRIVATE cxx_std_20)
+  set_target_properties(gcpa_corpus_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()
 
 # Place runtime outputs into build/bin for easy discovery

@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <sstream>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -114,6 +115,12 @@ namespace
         double realizedPitchHalfSpanDeg = 0.0;
         // Plan captures as planner Capture structs, for exact re-validation.
         std::vector<PanoramaScanPlanner::Capture> captures;
+        // M2.4/M2.5 GCPA: the user's exact requested region and the
+        // acquisition margins, when the plan was produced by
+        // PlanAcquisition (0 = the plan domain IS the requested domain).
+        bool   hasRequested = false;
+        double requestedHCov = 0.0, requestedVCov = 0.0;
+        double overscanMarginH = 0.0, overscanMarginV = 0.0;
     };
 
     double Num(const json& a_j, const char* a_key, double a_def)
@@ -178,6 +185,24 @@ namespace
                 p.realizedPitchHalfSpanDeg = std::max(std::abs(pMin - p.centerPitch),
                                                        std::abs(pMax - p.centerPitch));
                 p.hasCaptureSpans = true;
+            }
+        }
+        // M2.4/M2.5 GCPA: requested region + overscan margins.
+        if (in.contains("requestedHorizontalCoverageDeg") &&
+            in.contains("requestedVerticalCoverageDeg")) {
+            const double rh = Num(in, "requestedHorizontalCoverageDeg", 0.0);
+            const double rv = Num(in, "requestedVerticalCoverageDeg", 0.0);
+            if (rh > 0.0 && rv > 0.0) {
+                p.requestedHCov = rh;
+                p.requestedVCov = rv;
+                p.hasRequested = true;
+            }
+        }
+        if (plan.contains("overscan")) {
+            const auto& ov = plan["overscan"];
+            if (ov.is_object()) {
+                p.overscanMarginH = Num(ov, "marginHDeg", 0.0);
+                p.overscanMarginV = Num(ov, "marginVDeg", 0.0);
             }
         }
         // Capture list for exact re-validation of widened domains (M3).
@@ -765,6 +790,17 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             const Classifier classifier(dom, reach, dom.hCov, dom.vCov);
             CoverageStats stats;
 
+            // ---- M2.7 GCPA: the validation region is the REQUESTED domain ----
+            // A second pass classifies uncovered pixels against the user's
+            // exact requested box (the acquisition/overscan fringe outside it
+            // is not part of the acceptance criterion, mandate §9). The
+            // verdict below uses ONLY these requested-region stats.
+            const bool hasReq = plan.present && plan.hasRequested;
+            const double reqH = hasReq ? plan.requestedHCov : dom.hCov;
+            const double reqV = hasReq ? plan.requestedVCov : dom.vCov;
+            const Classifier classifierReq(dom, reach, reqH, reqV);
+            CoverageStats reqStats;
+
             std::vector<std::uint8_t> wholeBGRA, wholeCov;
             std::unique_ptr<PanoramaImageWriter> panoWriter;
             std::string sinkErr;
@@ -773,6 +809,8 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             auto sink = [&](std::uint32_t y0, std::uint32_t rows, const std::uint8_t* b,
                             const std::uint8_t* c) -> bool {
                 classifier.Band(y0, rows, c, stats);
+                if (hasReq)
+                    classifierReq.Band(y0, rows, c, reqStats);
                 if (wholeMode) {
                     std::memcpy(wholeBGRA.data() + static_cast<std::size_t>(y0) * W * 4, b,
                                 static_cast<std::size_t>(rows) * W * 4);
@@ -791,6 +829,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             // written some rows already).
             auto beginAttempt = [&]() -> bool {
                 stats = CoverageStats{};
+                reqStats = CoverageStats{};
                 if (wholeMode) {
                     wholeBGRA.assign(outPx * 4, 0);
                     wholeCov.assign(outPx, 0);
@@ -929,7 +968,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 sphereTagErr = panoWriter->SphereTagError();
             }
 
-            // ================= 5. Coverage report (§14.2.5.1-2) =================
+            // ================= 5. Coverage report (§14.2.5.1-2, M2.6/M2.7) =================
             auto reportCoverage = [&]() {
                 json cov;
                 cov["uncoveredPixels"] = stats.uncovered;
@@ -948,12 +987,48 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                          std::to_string(stats.unexpected) + " uncovered output pixels are not explained "
                          "by the plan; probable cause: " + cov["probableCause"].get<std::string>());
                 }
+                // M2.7 GCPA: the acceptance region is the REQUESTED domain.
+                if (hasReq) {
+                    cov["validationRegion"] = "requested";
+                    cov["requestedHorizontalCoverageDeg"] = reqH;
+                    cov["requestedVerticalCoverageDeg"] = reqV;
+                    cov["requestedUncoveredPixels"] = reqStats.uncovered;
+                    cov["requestedUnexpectedPixels"] = reqStats.unexpected;
+                    cov["requestedUncoveredPercent"] =
+                        100.0 * double(reqStats.uncovered) /
+                        std::max<std::uint64_t>(1, outPx);   // of the full output; see requestedCoveragePercent
+                    // Exact percent within the requested region: count its
+                    // pixels from the domain geometry.
+                    const double fracH = std::min(1.0, reqH / dom.hCov);
+                    const double fracV = std::min(1.0, reqV / dom.vCov);
+                    const std::uint64_t reqPx = std::max<std::uint64_t>(
+                        1, static_cast<std::uint64_t>(outPx * fracH * fracV));
+                    cov["requestedCoveragePercent"] =
+                        100.0 * (1.0 - double(reqStats.uncovered) / double(reqPx));
+                } else {
+                    cov["validationRegion"] = "full-output";
+                }
                 report["coverage"] = cov;
-                logger::info("PanoramaStitch: uncovered {} px ({:.4f}%), expected {}, unexpected {}",
+                logger::info("PanoramaStitch: uncovered {} px ({:.4f}%), expected {}, unexpected {}{}",
                              stats.uncovered, 100.0 * double(stats.uncovered) / double(outPx),
-                             stats.Expected(), stats.unexpected);
+                             stats.Expected(), stats.unexpected,
+                             hasReq ? "; requested-region uncovered: " +
+                                      std::to_string(reqStats.uncovered) : "");
             };
             reportCoverage();
+
+            // ---- M2.6 GCPA: coverage-mask diagnostic export (whole mode) ----
+            // 8-bit PNG, 255 = valid captured contribution, 0 = none. Pure
+            // geometry (the band coverage byte), never brightness. Optional
+            // and cheap: written only when the whole-image mask exists.
+            if (wholeMode) {
+                SetStatus("Writing coverage mask", 93.0);
+                std::string merr;
+                const fs::path maskPath = diag / L"CoverageMask.png";
+                if (!WriteWholeImage(maskPath, wholeCov.data(), W, H,
+                                     PanoramaImageWriter::Format::Gray8, merr))
+                    warn("COVERAGE_MASK_WRITE_FAILED", merr);
+            }
 
             // ================= 6. Coverage validation (M2: no synthetic fill) =================
             // EdgeFill was removed (M2.2): every exported pixel must come from
@@ -977,11 +1052,24 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 warn("SPHERE_TAG_FAILED",
                      "the panorama was saved, but without the 360 photo tag: " + sphereTagErr);
 
-            // ================= 8. Coverage verdict (M2.7 seed, §14.2.5.5) =================
-            // No synthetic fill exists anymore: every uncovered pixel is a
-            // validation failure. (M2.7 GCPA will add targeted recovery
-            // captures; until then this is a hard failure.)
-            const std::uint64_t remaining = stats.uncovered;
+            // ================= 8. Coverage verdict (M2.7 GCPA, §14.2.5.5) =================
+            // Acceptance criterion (mandate §9): InvalidOutputPixels = 0
+            // within the REQUESTED output region — not merely in the wider
+            // acquisition/overscan output. No synthetic fill exists: any
+            // uncovered pixel is an explicit failure. The capture stage has
+            // already run its bounded in-session recovery (predicted gaps →
+            // targeted re-captures while the freeze held); a gap that survives
+            // to here means recovery was exhausted or refused (see
+            // Diagnostics\CoveragePrediction.json).
+            const std::uint64_t remaining = hasReq ? reqStats.uncovered : stats.uncovered;
+            const std::uint64_t requestedTotal = hasReq
+                ? [&]() {
+                    const double fracH = std::min(1.0, reqH / dom.hCov);
+                    const double fracV = std::min(1.0, reqV / dom.vCov);
+                    return std::max<std::uint64_t>(1,
+                        static_cast<std::uint64_t>(outPx * fracH * fracV));
+                }()
+                : outPx;
             report["remainingUncoveredPixels"] = remaining;
             report["imageType"] = util::wstring_to_utf8(std::wstring(PanoramaImageWriter::Extension(container) + 1));
             report["imagePath"] = U8(panoPath);
@@ -1059,8 +1147,34 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "method", "overscan" },
                     { "syntheticFillUsed", false },
                     { "validationPassed", remaining == 0 },
-                    { "uncoveredPixelCount", remaining }
+                    { "uncoveredPixelCount", remaining },
+                    // M2.10 GCPA fields (mandate §12):
+                    { "requestedHorizontalFOV", hasReq ? reqH : dom.hCov },
+                    { "requestedVerticalFOV", hasReq ? reqV : dom.vCov },
+                    { "acquisitionHorizontalFOV", dom.hCov },
+                    { "acquisitionVerticalFOV", dom.vCov },
+                    { "overscanMarginDeg", { { "h", plan.overscanMarginH },
+                                             { "v", plan.overscanMarginV } } },
+                    { "coveragePercent",
+                      100.0 * (1.0 - double(remaining) / double(requestedTotal)) },
+                    { "invalidOutputPixels", remaining },
+                    { "coverageValidationPassed", remaining == 0 }
                 };
+                // Recovery evidence (capture stage wrote the prediction).
+                if (fs::exists(diag / L"CoveragePrediction.json")) {
+                    std::ifstream pf(diag / L"CoveragePrediction.json", std::ios::binary);
+                    std::stringstream ss;
+                    ss << pf.rdbuf();
+                    json pd = json::parse(ss.str(), nullptr, false);
+                    if (!pd.is_discarded()) {
+                        json& covRef = m["coverage"];
+                        covRef["additionalCaptureCount"] =
+                            pd.value("totalFrames", 0ull) - pd.value("plannedFrames", 0ull);
+                        covRef["recoveryAttempts"] = pd.value("recoveryAttempts", 0);
+                        covRef["predictedDomainCovered"] =
+                            pd.value("predictedDomainCovered", false);
+                    }
+                }
                 json codes = json::array();
                 for (const auto& w : warnings)
                     codes.push_back(w.value("code", std::string()));
@@ -1072,8 +1186,10 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             };
             if (remaining > 0) {
                 const std::string text = std::to_string(remaining) +
-                    " output pixels remain uncovered (written with alpha 0)";
-                report["coverageVerdict"] = stats.unexpected > 0
+                    (hasReq ? " pixels of the REQUESTED region remain uncovered"
+                            : " output pixels remain uncovered") +
+                    " (written with alpha 0)";
+                report["coverageVerdict"] = (hasReq ? reqStats : stats).unexpected > 0
                     ? "incomplete (unexpected gaps)"
                     : "incomplete (gaps at the coverage boundary)";
                 warn("INCOMPLETE_COVERAGE", text);
