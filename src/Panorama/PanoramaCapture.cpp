@@ -781,6 +781,15 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                 std::this_thread::sleep_for(
                     std::chrono::milliseconds(cfg.settleMs));
 
+                // Opening a pause menu cancels the token and shows the UI
+                // again. Leave before the UI check below, which would hide
+                // the menu the player has just opened.
+                if (token && token->IsCancelled()) {
+                    restoreAll();
+                    fail("CANCELLED");
+                    return;
+                }
+
                 // 5: per-frame UI verify (§12.4.3)
                 if (!guard.VerifyBeforeFrame()) {
                     restoreAll();
@@ -897,8 +906,11 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                 // M2.5: record the ACTUAL orientation of every captured
                 // image (mandate: record actual orientations; the planner
                 // grid is only the plan).
+                // Yaw is stored RELATIVE to the domain centre, which is what
+                // ValidateCoverage expects. (It was stored as a world heading,
+                // so any view not facing north reported false coverage gaps.)
                 realized.push_back(PanoramaScanPlanner::Capture{
-                    pin.centerYawDeg + cap.yawDeg, cap.pitchDeg,
+                    cap.yawDeg, cap.pitchDeg,
                     cap.row, cap.column });
 
                 // M2.1 honest metadata: re-verify at frame time —
@@ -934,11 +946,18 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
             // failing late at stitch time. This is cheap (pure math, no
             // image work) and separates geometric verification from the
             // expensive final stitch (M2.8).
+            //
+            // One validation per pass of the outer loop: if recovery captures
+            // are appended, the outer loop runs the sweep again to take them;
+            // otherwise the outer loop ENDS so the camera, freeze and UI are
+            // restored. (Without that exit the worker looped here forever:
+            // camera never restored, cancel never seen, MCM locked.)
+            bool recoveryPending = false;
             {
                 PanoramaScanPlanner::Input rin = pin;
                 rin.horizontalCoverageDeg = cfg.horizontalCoverageDeg;
                 rin.verticalCoverageDeg   = cfg.verticalCoverageDeg;
-                for (;;) {
+                do {
                     predictedReport = PanoramaScanPlanner::ValidateCoverage(realized, rin);
                     predictedCoverageOk = predictedReport.domainCovered &&
                                           predictedReport.cornersCovered;
@@ -991,7 +1010,8 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                     }
                     for (const auto& t : targets)
                         captureList.push_back(t);
-                }
+                    recoveryPending = true;
+                } while (false);   // single pass; "break" = nothing to recapture
                 // Diagnostic record of the geometric verdict + recovery.
                 {
                     std::ostringstream j;
@@ -1011,7 +1031,7 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                       << "}";
                     WriteTextFile(diagDir / L"CoveragePrediction.json", j.str());
                 }
-                if (!predictedCoverageOk) {
+                if (!predictedCoverageOk && !recoveryPending) {
                     // The stitcher will still hard-fail on any real gap
                     // (INCOMPLETE_COVERAGE); here we log the honest state
                     // early so the user sees it in the diagnostics.
@@ -1022,6 +1042,8 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                                  std::string(" — recovery refused: ") + recoveryRefusal);
                 }
             }
+            if (!recoveryPending)
+                break;   // sweep complete: go on to the restore below
             }   // for(;;) capture/recovery outer loop
 
             // ---- M1 diagnostics: actor probe after the sweep + report ----

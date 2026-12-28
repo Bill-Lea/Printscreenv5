@@ -52,6 +52,138 @@ namespace
         if (d < 0) d += 2.0 * kPi;
         return d - kPi;
     }
+
+    // ThirdPersonState itself plus the states derived from it.
+    bool IsThirdPersonFamily(const RE::TESCameraState* a_state)
+    {
+        if (!a_state)
+            return false;
+        switch (a_state->id) {
+        case RE::CameraStates::kThirdPerson:
+        case RE::CameraStates::kMount:
+        case RE::CameraStates::kBleedout:
+        case RE::CameraStates::kDragon:
+            return true;
+        default:
+            return false;
+        }
+    }
+}
+
+// Main thread only. Call while the user's own camera state is still current.
+void PanoramaCamera::SaveUserView()
+{
+    userView_ = UserView{};
+    auto* pc = RE::PlayerCamera::GetSingleton();
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* cam = RE::Main::WorldRootCamera();
+    if (!pc || !player || !cam)
+        return;
+
+    userView_.actorPitch = player->data.angle.x;
+    userView_.actorYaw   = player->data.angle.z;
+    const auto& wt = cam->world;
+    for (int i = 0; i < 3; ++i)
+        userView_.forward[i] = wt.rotate.entry[i][0];
+    userView_.position[0] = wt.translate.x;
+    userView_.position[1] = wt.translate.y;
+    userView_.position[2] = wt.translate.z;
+
+    auto* state = pc->currentState.get();
+    if (IsThirdPersonFamily(state)) {
+        const auto* tp = static_cast<const RE::ThirdPersonState*>(state);
+        userView_.freeRotX       = tp->freeRotation.x;
+        userView_.freeRotY       = tp->freeRotation.y;
+        userView_.freeRotEnabled = tp->freeRotationEnabled;
+        userView_.targetYaw      = tp->targetYaw;
+        userView_.currentYaw     = tp->currentYaw;
+        userView_.targetZoom     = tp->targetZoomOffset;
+        userView_.currentZoom    = tp->currentZoomOffset;
+        userView_.savedZoom      = tp->savedZoomOffset;
+        userView_.pitchZoom      = tp->pitchZoomOffset;
+        userView_.thirdPerson    = true;
+    }
+    userView_.valid = true;
+    logger::info("PanoramaCamera: saved view: state {} actor yaw/pitch {:.3f}/{:.3f} orbit {:.3f}/{:.3f} zoom {:.3f}",
+                 state ? static_cast<int>(state->id) : -1,
+                 userView_.actorYaw, userView_.actorPitch,
+                 userView_.freeRotX, userView_.freeRotY, userView_.currentZoom);
+}
+
+// Main thread only. Call after the user's camera state is current again.
+void PanoramaCamera::ApplyUserView()
+{
+    if (!userView_.valid)
+        return;
+    if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+        if (std::abs(player->data.angle.z - userView_.actorYaw) > 1e-3f)
+            player->SetHeading(userView_.actorYaw);
+        if (std::abs(player->data.angle.x - userView_.actorPitch) > 1e-3f)
+            player->SetLooking(userView_.actorPitch);
+    }
+    auto* pc = RE::PlayerCamera::GetSingleton();
+    auto* state = pc ? pc->currentState.get() : nullptr;
+    if (userView_.thirdPerson && IsThirdPersonFamily(state)) {
+        auto* tp = static_cast<RE::ThirdPersonState*>(state);
+        tp->freeRotation.x      = userView_.freeRotX;
+        tp->freeRotation.y      = userView_.freeRotY;
+        tp->freeRotationEnabled = userView_.freeRotEnabled;
+        tp->targetYaw           = userView_.targetYaw;
+        tp->currentYaw          = userView_.currentYaw;
+        tp->targetZoomOffset    = userView_.targetZoom;
+        tp->currentZoomOffset   = userView_.currentZoom;
+        tp->savedZoomOffset     = userView_.savedZoom;
+        tp->pitchZoomOffset     = userView_.pitchZoom;
+    }
+}
+
+// Worker thread. The engine may reset the view again on the first frames
+// after the state change, so look at the rendered camera and write the view
+// back until it matches (a few frames at most), and log the outcome.
+void PanoramaCamera::VerifyRestoredView()
+{
+    if (!userView_.valid || GameThread::IsOnMainThread())
+        return;
+
+    constexpr int    kChecks    = 6;
+    constexpr double kMaxAngle  = 1.0;    // degrees
+    constexpr double kMaxOffset = 15.0;   // units; idle animation sways the camera
+    double angle = 0.0, offset = 0.0;
+    for (int check = 1; check <= kChecks; ++check) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        bool measured = false, paused = false;
+        GameThread::RunOnMainThread([&]() {
+            // A pausing menu (cancel by opening the MCM) stops the camera
+            // from updating; the values written above apply when it closes.
+            auto* ui = RE::UI::GetSingleton();
+            paused = ui && ui->GameIsPaused();
+            auto* cam = RE::Main::WorldRootCamera();
+            if (paused || !cam)
+                return;
+            const auto& wt = cam->world;
+            double dot = 0.0;
+            for (int i = 0; i < 3; ++i)
+                dot += userView_.forward[i] * wt.rotate.entry[i][0];
+            const double dx = wt.translate.x - userView_.position[0];
+            const double dy = wt.translate.y - userView_.position[1];
+            const double dz = wt.translate.z - userView_.position[2];
+            angle    = std::acos(Clamp1(dot)) * kRadToDeg;
+            offset   = std::sqrt(dx * dx + dy * dy + dz * dz);
+            measured = true;
+            if (angle > kMaxAngle || offset > kMaxOffset)
+                ApplyUserView();
+        });
+        if (paused) {
+            logger::info("PanoramaCamera: view restored; not checked because a menu has paused the game");
+            return;
+        }
+        if (measured && angle <= kMaxAngle && offset <= kMaxOffset) {
+            logger::info("PanoramaCamera: view restored (off by {:.2f} deg, {:.1f} units, check {})",
+                         angle, offset, check);
+            return;
+        }
+    }
+    logger::warn("PanoramaCamera: view NOT fully restored: off by {:.2f} deg, {:.1f} units", angle, offset);
 }
 
 bool PanoramaCamera::SavePreEngageState(std::uint32_t a_timeoutMs)
@@ -79,6 +211,7 @@ bool PanoramaCamera::SavePreEngageState(std::uint32_t a_timeoutMs)
                 userFreePitchDownRad_ = fs->rotation.x;
             }
         }
+        SaveUserView();
         preEngageCaptured_ = true;
     }, a_timeoutMs);
 
@@ -123,7 +256,13 @@ bool PanoramaCamera::Acquire(std::uint32_t a_timeoutMs)
         // user's. Acquire() only takes ownership of the sweep.
         void* saved = pc->currentState.get();   // pre-push current state
         const bool wasFreeBeforePush = pc->IsInFreeCameraMode();
-        pc->PushCameraState(RE::CameraStates::kFree);
+        if (!preEngageCaptured_)
+            SaveUserView();   // legacy call path: still the user's own state
+        // The freeze has normally entered free mode already. Pushing it a
+        // second time would put our own free state on the engine's stack of
+        // states to return to.
+        if (!wasFreeBeforePush)
+            pc->PushCameraState(RE::CameraStates::kFree);
 
         auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
         if (!fs)
@@ -294,54 +433,50 @@ bool PanoramaCamera::ReacquireAfterExternalDrop(std::uint32_t a_timeoutMs)
 
 void PanoramaCamera::Restore()
 {
-    if (restored_ || !acquired_)
+    // preEngageCaptured_ alone is enough: the freeze has replaced the user's
+    // state by then, even if Acquire() never succeeded.
+    if (restored_ || (!acquired_ && !preEngageCaptured_))
         return;
+    restored_ = true;   // one restore per session (the destructor calls it too)
 
-    restored_ = true;   // set first: a marshalling failure must not leave us
-                        // "acquired" with no restore ever retried
     // The restore must survive a hitch (loading screen, menu transition):
-    // RunOnMainThread gives up after its timeout, and a single miss left the
-    // free camera active forever ("exit does not reset camera"). Retry
-    // until the main thread has drained our task or the budget is spent.
-    constexpr int      kMaxAttempts = 5;
-    constexpr uint32_t kAttemptMs   = 4000;
+    // RunOnMainThread gives up after its timeout, and a single miss would
+    // leave the free camera active. Retry until it has run.
+    constexpr int           kMaxAttempts = 5;
+    constexpr std::uint32_t kAttemptMs   = 4000;
     for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
         const bool ok = GameThread::RunOnMainThread([this]() {
             auto* pc = RE::PlayerCamera::GetSingleton();
             if (!pc)
                 return;
+            // PanoramaFreeze::Release() has already left our free camera.
+            // Enter the user's state explicitly, but only if the engine did
+            // not return to it: beginning a state again resets its view.
+            auto* saved = static_cast<RE::TESCameraState*>(savedState_);
+            if (saved && pc->currentState.get() != saved)
+                pc->SetState(saved);
+
             if (hadFreeState_) {
-                // M2.3: the user was free-flying ("tfc") before the engage.
-                // PanoramaFreeze::Release() has already toggled the frozen free
-                // cam off, so free mode is gone - explicitly re-enter the saved
-                // free state and re-seed the SAVED user pose verbatim
-                // (position + rotation as read at SavePreEngageState; no
-                // convention conversion).
-                auto* saved = static_cast<RE::TESCameraState*>(savedState_);
-                if (saved)
-                    pc->SetState(saved);   // explicit: enter the user's free state
-                auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
-                if (fs && haveUserFreePose_) {
+                // The user was free-flying ("tfc") before the panorama: put
+                // back their pose verbatim (no convention conversion).
+                if (haveUserFreePose_ && pc->IsInFreeCameraMode()) {
+                    auto* fs = static_cast<RE::FreeCameraState*>(pc->currentState.get());
                     fs->translation.x = static_cast<float>(userFreePos_[0]);
                     fs->translation.y = static_cast<float>(userFreePos_[1]);
                     fs->translation.z = static_cast<float>(userFreePos_[2]);
                     fs->rotation.y = static_cast<float>(userFreeYawRad_);
                     fs->rotation.x = static_cast<float>(userFreePitchDownRad_);
                 }
-                savedState_ = nullptr;
-                acquired_   = false;
-                return;
+            } else {
+                ApplyUserView();   // orbit, tilt, zoom, player heading
             }
-            auto* saved = static_cast<RE::TESCameraState*>(savedState_);
-            if (saved)
-                pc->SetState(saved);   // M2.3: explicit SetState restore - never
-                                       // depend on the freeze's toggle having
-                                       // happened to land on this state.
             savedState_ = nullptr;
             acquired_   = false;
         }, kAttemptMs);
-        if (ok)
+        if (ok) {
+            VerifyRestoredView();
             return;
+        }
         logger::warn("PanoramaCamera: restore marshalling failed (attempt {}/{}) - retrying",
                      attempt, kMaxAttempts);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));

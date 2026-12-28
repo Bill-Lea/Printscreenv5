@@ -140,4 +140,29 @@ private:
     double  userFreePos_[3]{ 0, 0, 0 };
     double  userFreeYawRad_{ 0 };      // rotation.y as-is
     double  userFreePitchDownRad_{ 0 }; // rotation.x as-is (positive DOWN)
+
+    // The user's VIEW inside the saved state. Re-entering a third-person
+    // state is not enough: the engine resets the orbit around the player and
+    // the zoom when the state begins, so the camera came back behind the
+    // player instead of where the user had put it. Saved before Engage,
+    // written back by Restore. Raw engine values, no conversion.
+    struct UserView
+    {
+        bool   valid{ false };              // actor angles + camera direction read
+        float  actorPitch{ 0 };             // PlayerCharacter data.angle.x
+        float  actorYaw{ 0 };               // PlayerCharacter data.angle.z
+        double forward[3]{ 0, 0, 0 };       // rendered view direction (check only)
+        double position[3]{ 0, 0, 0 };      // rendered camera position (check only)
+
+        bool   thirdPerson{ false };        // the fields below are valid
+        float  freeRotX{ 0 }, freeRotY{ 0 };
+        bool   freeRotEnabled{ false };
+        float  targetYaw{ 0 }, currentYaw{ 0 };
+        float  targetZoom{ 0 }, currentZoom{ 0 }, savedZoom{ 0 }, pitchZoom{ 0 };
+    };
+    UserView userView_;
+
+    void SaveUserView();                    // main thread only
+    void ApplyUserView();                   // main thread only
+    void VerifyRestoredView();              // worker thread; re-applies if needed
 };

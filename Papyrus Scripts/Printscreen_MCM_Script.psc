@@ -736,6 +736,16 @@ Event OnOptionSelect(int option)
     elseif (option == oidPanoCancel)
         Printscreen_Formula_script.CancelPanorama()
         Debug.Notification("Cancelling panorama...")
+        SetTextOptionValue(option, "Cancelling...", false)
+        ; Cancelling is not instant. Redrawing the page straight away found the
+        ; panorama still busy and drew every option disabled again, so wait for
+        ; it to stop first (up to 5 seconds). WaitMenuMode runs while the MCM
+        ; is open; Utility.Wait does not.
+        int tries = 0
+        while (tries < 50 && Printscreen_Formula_script.IsPanoramaBusy())
+            Utility.WaitMenuMode(0.1)
+            tries += 1
+        endWhile
         ForcePageReset()
     endif
 EndEvent
