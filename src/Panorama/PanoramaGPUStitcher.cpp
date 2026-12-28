@@ -131,43 +131,53 @@ void CSStitch(uint3 tid : SV_DispatchThreadID)
     float  wSum = 0.0;
     float  aMax = 0.0;
 
+    // Attempt 1 runs only when no frame covered the pixel, and also accepts
+    // the outermost source pixel (kEdgeTolerancePx in the CPU stitcher).
     [loop]
-    for (uint i = 0; i < dims.x; ++i)
+    for (uint attempt = 0; attempt < 2 && wSum <= 0.0; ++attempt)
     {
-        const FrameMeta m = frames[i];
-        const float cz = dot(d, m.fwd.xyz);
-        if (cz <= 1e-9)
-            continue;                                   // behind camera
-        const float u  = m.right.w * dot(d, m.right.xyz) / cz + m.fwd.w;
-        const float v  = m.misc.x - m.up.w * dot(d, m.up.xyz) / cz;
-        const float sw = m.misc.y;
-        const float sh = m.misc.z;
-        if (u < 0.0 || v < 0.0 || u > sw - 1.0 || v > sh - 1.0)
-            continue;                                   // outside viewport
+        const float tol = (attempt == 0) ? 0.0 : 1.01;
 
-        const int xi = (int)floor(u);
-        const int yi = (int)floor(v);
-        if (dims.w != 0 && overlay.Load(int3(xi, yi, 0)) > 0.0)
-            continue;                                   // static overlay
+        [loop]
+        for (uint i = 0; i < dims.x; ++i)
+        {
+            const FrameMeta m = frames[i];
+            const float cz = dot(d, m.fwd.xyz);
+            if (cz <= 1e-9)
+                continue;                                   // behind camera
+            float u  = m.right.w * dot(d, m.right.xyz) / cz + m.fwd.w;
+            float v  = m.misc.x - m.up.w * dot(d, m.up.xyz) / cz;
+            const float sw = m.misc.y;
+            const float sh = m.misc.z;
+            if (u < -tol || v < -tol || u > sw - 1.0 + tol || v > sh - 1.0 + tol)
+                continue;                                   // outside viewport
+            u = clamp(u, 0.0, sw - 1.0);                    // no-op on attempt 0
+            v = clamp(v, 0.0, sh - 1.0);
 
-        const int   x1 = min(xi + 1, (int)sw - 1);
-        const int   y1 = min(yi + 1, (int)sh - 1);
-        const float tx = u - (float)xi;
-        const float ty = v - (float)yi;
+            const int xi = (int)floor(u);
+            const int yi = (int)floor(v);
+            if (dims.w != 0 && overlay.Load(int3(xi, yi, 0)) > 0.0)
+                continue;                                   // static overlay
 
-        const float4 c00 = ToLinear(sources.Load(int4(xi, yi, (int)i, 0)));
-        const float4 c10 = ToLinear(sources.Load(int4(x1, yi, (int)i, 0)));
-        const float4 c01 = ToLinear(sources.Load(int4(xi, y1, (int)i, 0)));
-        const float4 c11 = ToLinear(sources.Load(int4(x1, y1, (int)i, 0)));
-        const float4 cc  = lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
+            const int   x1 = min(xi + 1, (int)sw - 1);
+            const int   y1 = min(yi + 1, (int)sh - 1);
+            const float tx = u - (float)xi;
+            const float ty = v - (float)yi;
 
-        const float dd  = min(min(u, (sw - 1.0) - u), min(v, (sh - 1.0) - v));
-        const float fp  = m.misc.w;
-        const float wgt = (dd >= fp) ? 1.0 : (dd + 1.0) / (fp + 1.0);
+            const float4 c00 = ToLinear(sources.Load(int4(xi, yi, (int)i, 0)));
+            const float4 c10 = ToLinear(sources.Load(int4(x1, yi, (int)i, 0)));
+            const float4 c01 = ToLinear(sources.Load(int4(xi, y1, (int)i, 0)));
+            const float4 c11 = ToLinear(sources.Load(int4(x1, y1, (int)i, 0)));
+            const float4 cc  = lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
 
-        csum += cc.rgb * (wgt * gains[i]);   // gains scale the numerator only (CPU form)
-        wSum += wgt;
-        aMax  = max(aMax, cc.a);
+            const float dd  = min(min(u, (sw - 1.0) - u), min(v, (sh - 1.0) - v));
+            const float fp  = m.misc.w;
+            const float wgt = (dd >= fp) ? 1.0 : (dd + 1.0) / (fp + 1.0);
+
+            csum += cc.rgb * (wgt * gains[i]);   // gains scale the numerator only (CPU form)
+            wSum += wgt;
+            aMax  = max(aMax, cc.a);
+        }
     }
 
     if (wSum > 0.0)

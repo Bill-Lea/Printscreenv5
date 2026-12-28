@@ -56,6 +56,7 @@ namespace PanoramaFreeze
         bool callExecuted{ false };       // the main-thread sequence ran
         bool wasFreeBefore{ false };     // a free state was active at entry (dropped by us)
         bool stillFreeCamera{ false };   // IsInFreeCameraMode() observed AFTER the sequence
+        bool timeFrozen{ false };        // Main::freezeTime is set (this is what stops the world)
         bool pivotSeeded{ false };       // frozen free state re-seeded with the ORIGINAL pivot
         std::string error;                // empty, or why the sequence did not run/complete
     };
@@ -65,13 +66,15 @@ namespace PanoramaFreeze
     // re-seed the original pivot. Runs BEFORE PanoramaCamera::Acquire.
     Engagement Engage();
 
-    // Release the freeze: ToggleFreeCameraMode(false) — toggles the frozen
-    // free cam back off (only meaningful while free mode is active; the
-    // diagnostic reports the outcome).
+    // Release the freeze: leaves the free camera if it is still active and
+    // puts Main::freezeTime back to its pre-Engage value. Idempotent, and a
+    // no-op when Engage() never ran. Call it BEFORE PanoramaCamera::Restore,
+    // which may re-enter the user's own free camera. Returns false if the
+    // main thread did not run it in time (calling again retries).
     bool Release();
 
-    // Cheap main-thread readback.
-    bool IsFreeCameraMode();
+    // Cheap main-thread readback: free camera active AND time frozen.
+    bool IsFrozen();
 
     // Sample up to a_max actors' positions via ProcessLists::ForAllActors.
     std::vector<ActorSample> SampleActors(std::uint32_t a_max);

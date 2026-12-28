@@ -72,7 +72,7 @@ public:
         // actor comparison uses the 5-unit idle-drift acceptance tolerance.
         // simulationFrozen per-frame metadata is re-verified at
         // every frame (honest metadata, §24).
-        bool         freezeSimulation = false;
+        bool         freezeSimulation = true;
     };
 
     struct Progress

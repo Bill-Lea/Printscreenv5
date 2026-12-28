@@ -65,6 +65,12 @@ public:
     bool WriteRows(const std::uint8_t* a_rows, std::uint32_t a_count, std::uint32_t a_stride,
                    std::string& a_err);
 
+    // Mark the image as a full 360 x 180 sphere for photo viewers (PNG and
+    // JPEG only, see PanoramaSphereTag). Call before Commit. Best effort: if
+    // tagging fails, Commit still succeeds and SphereTagError() says why.
+    void RequestSphereTag() { m_sphereTag = true; }
+    const std::string& SphereTagError() const { return m_sphereTagError; }
+
     // Finish the file and move it into place. Fails if not every
     // row was written.
     bool Commit(std::string& a_err);
@@ -78,10 +84,13 @@ public:
     // "png" / "jpg" / "jpeg" / "tif" / "tiff" / "bmp" (case-insensitive).
     static bool ParseContainer(const std::string& a_type, Container& a_out);
     static const wchar_t* Extension(Container a_c);   // L".png" ...
+    static bool CanTagSphere(Container a_c) { return a_c == Container::Png || a_c == Container::Jpeg; }
     static bool HasAlpha(Container a_c) { return a_c == Container::Png || a_c == Container::Tiff; }
 
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     std::uint32_t m_rowsWritten = 0;
+    bool m_sphereTag = false;
+    std::string m_sphereTagError;
 };

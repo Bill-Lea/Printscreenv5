@@ -3,6 +3,7 @@
 #include "Panorama/GameThread.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 
@@ -28,6 +29,15 @@ namespace
     // (the 2026-12-18 failure showed 1468 units when the toggle dropped
     // the state). Bill's acceptance decision, close-out 2026-12-19.
     constexpr double kActorToleranceDefault = 5.0;   // units; M2.2 acceptance
+
+    // Release must outlast a hitch: giving up leaves the world frozen.
+    constexpr std::uint32_t kReleaseTimeoutMs = 10000;
+
+    // True from just before our engaging toggle until Release() has run.
+    std::atomic<bool> g_engaged{ false };
+    // Main::freezeTime as it was before Engage (true if the user had already
+    // typed "tfc 1"). Written and read on the main thread only.
+    bool g_timeWasFrozen = false;
 }
 
 namespace PanoramaFreeze
@@ -39,6 +49,11 @@ namespace PanoramaFreeze
             auto* pc = RE::PlayerCamera::GetSingleton();
             if (!pc) {
                 e.error = "PLAYER_CAMERA_MISSING";
+                return;
+            }
+            auto* main = RE::Main::GetSingleton();
+            if (!main) {
+                e.error = "MAIN_MISSING";
                 return;
             }
 
@@ -62,6 +77,8 @@ namespace PanoramaFreeze
             // user's "tfc"). ToggleFreeCameraMode only ENGAGES the frozen
             // free cam from a normal state; called from a free state it
             // inverts the mode instead (console toggle semantics).
+            g_timeWasFrozen = main->GetRuntimeData().freezeTime;
+            g_engaged.store(true);   // from here on Release() has work to do
             e.wasFreeBefore = pc->IsInFreeCameraMode();
             if (e.wasFreeBefore)
                 pc->ToggleFreeCameraMode(false);
@@ -76,6 +93,11 @@ namespace PanoramaFreeze
                 e.error = "FREE_CAM_NOT_ACTIVE_AFTER_TOGGLE";
                 return;
             }
+
+            // The free camera alone does not stop the world; Main::freezeTime
+            // does. The toggle should have set it - make sure that it is set.
+            main->GetRuntimeData().freezeTime = true;
+            e.timeFrozen = true;
 
             // ---- M2.1 step 4: re-seed the ORIGINAL pivot (the toggle
             // enters unseeded — PushCameraState run-2 verified). Yaw from
@@ -103,26 +125,32 @@ namespace PanoramaFreeze
 
     bool Release()
     {
-        bool ok = false;
-        GameThread::RunOnMainThread([&]() {
-            auto* pc = RE::PlayerCamera::GetSingleton();
-            if (!pc)
+        if (!g_engaged.load())
+            return true;   // nothing of ours to release
+
+        return GameThread::RunOnMainThread([]() {
+            if (!g_engaged.exchange(false))
                 return;
-            pc->ToggleFreeCameraMode(false);
-            ok = true;
-        });
-        return ok;
+            // ToggleFreeCameraMode is a TOGGLE: called when the free camera is
+            // already off it would switch it ON. Only call it to leave.
+            auto* pc = RE::PlayerCamera::GetSingleton();
+            if (pc && pc->IsInFreeCameraMode())
+                pc->ToggleFreeCameraMode(false);
+            if (auto* main = RE::Main::GetSingleton())
+                main->GetRuntimeData().freezeTime = g_timeWasFrozen;
+        }, kReleaseTimeoutMs);
     }
 
-    bool IsFreeCameraMode()
+    bool IsFrozen()
     {
-        bool free = false;
-        bool ran = GameThread::RunOnMainThread([&]() {
+        bool frozen = false;
+        const bool ran = GameThread::RunOnMainThread([&]() {
             auto* pc = RE::PlayerCamera::GetSingleton();
-            if (pc)
-                free = pc->IsInFreeCameraMode();
+            auto* main = RE::Main::GetSingleton();
+            frozen = pc && main && pc->IsInFreeCameraMode() &&
+                     main->GetRuntimeData().freezeTime;
         });
-        return ran && free;
+        return ran && frozen;
     }
 
     std::vector<ActorSample> SampleActors(std::uint32_t a_max)

@@ -1,5 +1,6 @@
 // PanoramaImageWriter.cpp — streaming WIC encoder (§17.1, §18, §22)
 #include "PanoramaImageWriter.h"
+#include "PanoramaSphereTag.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,6 +275,12 @@ bool PanoramaImageWriter::Commit(std::string& a_err)
     if (FAILED(hr)) { a_err = HrText("Encoder Commit", hr); Abort(); return false; }
     d.ReleaseCom();   // flush + close the file before renaming
     std::vector<std::uint8_t>().swap(d.convert);
+
+    // Tag the closed temp file, so the final name only ever shows a finished image.
+    m_sphereTagError.clear();
+    if (m_sphereTag)
+        (void)PanoramaSphereTag::Insert(d.tmpPath, PanoramaSphereTag::BuildXmp(d.width, d.height),
+                                        m_sphereTagError);
 
     std::error_code ec;
     std::filesystem::rename(d.tmpPath, d.finalPath, ec);   // replaces an existing file

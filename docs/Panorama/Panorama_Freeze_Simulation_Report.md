@@ -6,6 +6,24 @@ M2.4: 2026-12-21. Follows
 Two in-game verification runs drove two fixes (M2, then M2.1); the M2.2
 close-out (this build) sets the final gates based on the verified evidence.
 
+## M2.5 (2026-12-24): freeze always on
+
+Supersedes the setting described below. The M2.4 default flip only reached new
+installs, because a saved `PanoramaFreezeSim` = 0 still won.
+
+- The MCM toggle, the MainQuest property, and the JSON key are gone;
+  `StartPanorama` always passes True. An old JSON key is ignored.
+- `Engage()` makes sure `Main::freezeTime` is set; frames are verified against
+  the free camera AND that flag.
+- Fixed: cancel and error paths restored the camera first and then called
+  `ToggleFreeCameraMode(false)`, which toggles the free camera back ON.
+  `Release()` is now idempotent and always runs before the camera restore.
+- The panorama's .json reported `simulationFrozen: true` unconditionally; it
+  now reflects the per-frame checks.
+- The after-sweep actor probe now runs before the release, not after it.
+
+In-game verification pending.
+
 ## What was implemented
 
 `ToggleFreeCameraMode(true)` simulation freeze behind a `freezeSimulation` flag,

@@ -42,7 +42,7 @@
 
 .EXAMPLE
     .\tools\Package-Mod.ps1
-    .\tools\Package-Mod.ps1 -Dll C:\path\to\Printscreen.dll -Ref v5.5.0
+    .\tools\Package-Mod.ps1 -Dll C:\path\to\Printscreen.dll -Ref v5.5.1
 #>
 [CmdletBinding()]
 param(

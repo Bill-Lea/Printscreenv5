@@ -18,6 +18,9 @@ namespace PanoramaCPUStitcher
     {
         using PanoramaShared::SourceView;
 
+        // One source pixel, plus rounding slack. Mirrored in the GPU shader.
+        constexpr double kEdgeTolerancePx = 1.01;
+
         // Border-distance feather weight (§14): rises from ~0 at the
         // source edge to 1 at featherPx inside.
         inline double BorderWeight(double a_u, double a_v, const SourceView& a_s)
@@ -144,31 +147,41 @@ namespace PanoramaCPUStitcher
                                 PanoramaShared::PixelToDirection(x, y, dom, d);
 
                                 double r = 0, g = 0, b = 0, wSum = 0, aMax = 0;
-                                for (std::size_t si = 0; si < src.size(); ++si) {
-                                    const auto& s = src[si];
-                                    const double cz = d[0] * s.fwd[0] + d[1] * s.fwd[1] + d[2] * s.fwd[2];
-                                    if (cz <= 1e-9) continue;   // behind camera
-                                    const double cxx = d[0] * s.right[0] + d[1] * s.right[1] + d[2] * s.right[2];
-                                    const double cyy = d[0] * s.up[0] + d[1] * s.up[1] + d[2] * s.up[2];
-                                    const double u = s.fx * cxx / cz + s.cx;
-                                    const double v = s.cy - s.fy * cyy / cz;
-                                    if (u < 0.0 || v < 0.0 || u > s.w - 1.0 || v > s.h - 1.0)
-                                        continue;   // outside viewport (§13.3)
-                                    if (overlay &&
-                                        overlay[static_cast<std::size_t>(static_cast<unsigned>(v)) * maskW +
-                                                static_cast<unsigned>(u)])
-                                        continue;   // static overlay (§12.4.5)
+                                // Attempt 0: the normal blend. Attempt 1 runs only when no
+                                // frame covered the pixel: it also accepts a hit in the
+                                // outermost source pixel (kEdgeTolerancePx), which the planner
+                                // counts as covered but the pixel-centre test above rejects.
+                                // Pixels that are already covered are never changed.
+                                for (int attempt = 0; attempt < 2 && wSum <= 0.0; ++attempt) {
+                                    const double tol = attempt ? kEdgeTolerancePx : 0.0;
+                                    for (std::size_t si = 0; si < src.size(); ++si) {
+                                        const auto& s = src[si];
+                                        const double cz = d[0] * s.fwd[0] + d[1] * s.fwd[1] + d[2] * s.fwd[2];
+                                        if (cz <= 1e-9) continue;   // behind camera
+                                        const double cxx = d[0] * s.right[0] + d[1] * s.right[1] + d[2] * s.right[2];
+                                        const double cyy = d[0] * s.up[0] + d[1] * s.up[1] + d[2] * s.up[2];
+                                        double u = s.fx * cxx / cz + s.cx;
+                                        double v = s.cy - s.fy * cyy / cz;
+                                        if (u < -tol || v < -tol || u > s.w - 1.0 + tol || v > s.h - 1.0 + tol)
+                                            continue;   // outside viewport (§13.3)
+                                        u = std::clamp(u, 0.0, s.w - 1.0);   // no-op on attempt 0
+                                        v = std::clamp(v, 0.0, s.h - 1.0);
+                                        if (overlay &&
+                                            overlay[static_cast<std::size_t>(static_cast<unsigned>(v)) * maskW +
+                                                    static_cast<unsigned>(u)])
+                                            continue;   // static overlay (§12.4.5)
 
-                                    const double w = BorderWeight(u, v, s);
-                                    if (w <= 0.0) continue;
-                                    double c4[4];
-                                    SampleBilinear(s, lut, u, v, c4);
-                                    const double gain = prep->gains.empty() ? 1.0 : prep->gains[si];
-                                    r += c4[0] * w * gain;
-                                    g += c4[1] * w * gain;
-                                    b += c4[2] * w * gain;
-                                    wSum += w;
-                                    if (c4[3] > aMax) aMax = c4[3];
+                                        const double w = BorderWeight(u, v, s);
+                                        if (w <= 0.0) continue;
+                                        double c4[4];
+                                        SampleBilinear(s, lut, u, v, c4);
+                                        const double gain = prep->gains.empty() ? 1.0 : prep->gains[si];
+                                        r += c4[0] * w * gain;
+                                        g += c4[1] * w * gain;
+                                        b += c4[2] * w * gain;
+                                        wSum += w;
+                                        if (c4[3] > aMax) aMax = c4[3];
+                                    }
                                 }
 
                                 std::uint8_t* o = orow + static_cast<std::size_t>(x) * 4;
