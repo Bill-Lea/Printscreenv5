@@ -23,7 +23,7 @@
     vcpkg-get-python-packages) are build-time scripts and are not bundled.
 
 .PARAMETER Ref
-    Git ref to archive. Defaults to HEAD. Use the release tag (v5.5.1).
+    Git ref to archive. Defaults to HEAD. Use the release tag (v5.5.2).
 
 .PARAMETER BuildDir
     CMake build directory. Defaults to build\.
@@ -36,7 +36,7 @@
     Output directory. Defaults to dist\.
 
 .EXAMPLE
-    .\tools\Make-CorrespondingSource.ps1 -Ref v5.5.1
+    .\tools\Make-CorrespondingSource.ps1 -Ref v5.5.2
 #>
 [CmdletBinding()]
 param(

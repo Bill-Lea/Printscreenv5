@@ -42,7 +42,7 @@
 
 .EXAMPLE
     .\tools\Package-Mod.ps1
-    .\tools\Package-Mod.ps1 -Dll C:\path\to\Printscreen.dll -Ref v5.5.1
+    .\tools\Package-Mod.ps1 -Dll C:\path\to\Printscreen.dll -Ref v5.5.2
 #>
 [CmdletBinding()]
 param(
@@ -180,8 +180,8 @@ Source code for this exact build:
   Commit     : $Commit
 
 A self-contained bundle of this repository plus the source of every
-statically linked dependency (CommonLibSSE-NG, hde64, OpenCV 4 and all
-other vcpkg ports) is attached to the matching GitHub Release as
+statically linked dependency (CommonLibSSE-NG, hde64 and all other
+vcpkg ports) is attached to the matching GitHub Release as
 
   Printscreen-$Version-corresponding-source.7z
 

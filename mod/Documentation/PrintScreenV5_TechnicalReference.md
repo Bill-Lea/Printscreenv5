@@ -1,11 +1,11 @@
 ﻿# PrintScreen V5 Technical Reference
 
-Version 5.5.1
+Version 5.5.2
 Author: William G Lea
 SKSE plugin for Skyrim Special Edition and Anniversary Edition
 Windows 10/11, Direct3D 11, CommonLibSSE-NG 6.4.0
 
-This document describes the plugin as the code stands. The panorama module (section 15) was added in 5.5.0 and is described from the 5.5.1 source; the settings schema (12.3), panorama (15), packaging (16), and known-issues (17) sections were checked again on 2026-12-27 against the 5.5.1 source. Sections 15.2 to 15.8 were revised on 2026-12-28 for the exact crop, recovery captures, cancellation, and view restore, which are newer than the 5.5.1 release. The remaining sections were last checked line by line against 5.0.6. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
+This document describes the plugin as the code stands. The panorama module (section 15) was added in 5.5.0 and is described from the 5.5.1 source; the settings schema (12.3), panorama (15), packaging (16), and known-issues (17) sections were checked again on 2026-12-27 against the 5.5.1 source. Sections 15.2 to 15.8 were revised on 2026-12-28 for 5.5.2: exact crop, recovery captures, cancellation, and view restore. The remaining sections were last checked line by line against 5.0.6. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
 
 ---
 
@@ -112,7 +112,7 @@ cmake --build --preset release
 
 or `.\build.ps1 -Config Release`, which enters a Visual Studio developer shell, repairs a broken system PATH, detects a stale CMake cache copied from another checkout, and then runs the same two commands.
 
-Toolchain for 5.5.1: Visual Studio 2022 with MSVC 14.44.35207, Windows SDK 10.0.26100, CMake 3.24+, Ninja, and the vcpkg bundled with Visual Studio. Triplet `x64-windows-static-md`. The presets hard-code those paths; edit the `base` preset if yours differ.
+Toolchain for 5.5.2: Visual Studio 2022 with MSVC 14.44.35207, Windows SDK 10.0.26100, CMake 3.24+, Ninja, and the vcpkg bundled with Visual Studio. Triplet `x64-windows-static-md`. The presets hard-code those paths; edit the `base` preset if yours differ.
 
 Things worth knowing about `src/CMakeLists.txt`:
 
@@ -390,7 +390,7 @@ string Cancel()                     "Cancelled" | "Nothing to cancel"
 string MYReset(bool force = false)  "Reset complete" | "Cannot reset while active"
 bool   IsGamePaused()
 string Get_Result()                 always "Deprecated"
-string GetVersion()                 the DLL's version, for example "5.5.1"
+string GetVersion()                 the DLL's version, for example "5.5.2"
 ```
 
 `CheckPath` accepts `X:\...`, `X:/...`, or `\\server\...`, creates the directory if needed, and writes and deletes a probe file.
@@ -671,10 +671,10 @@ The plugin statically links CommonLibSSE-NG 6.4.0 (GPL-3.0-or-later with a Moddi
 |-------------|--------|
 | License text and exceptions travel with the binary | `LICENSE`, `LICENSE-CommonLibSSE-NG-EXCEPTIONS.md`, `LICENSES.md` in the mod archive |
 | Corresponding source for the exact build (GPL-3.0 section 6) | `SOURCE.txt`, the `v<version>` tag, and the corresponding-source bundle on the matching GitHub release |
-| Notices for MIT, BSD, zlib, libpng, and Apache-2.0 components | `LICENSES.md` |
+| Notices for MIT, BSD, zlib, and libpng components | `LICENSES.md` |
 | No added restrictions (GPL-3.0 section 10) | the permission settings on the download page must allow re-uploading, modification, forks, and commercial use |
 
-5.5.x builds made before M2.2 linked OpenCV 4.12.0 (Apache-2.0) for the edge fill. It was removed together with the edge fill and is no longer linked. `LICENSES.md` and the `SOURCE.txt` text in `tools/Package-Mod.ps1` still mention it and need updating before the next release.
+Version 5.5 builds before 5.5.2 linked OpenCV 4.12.0 (Apache-2.0) for the edge fill. It was removed together with the edge fill, so 5.5.2 has no Apache-2.0 component and `LICENSES.md` no longer carries its notices.
 
 The Direct3D, Media Foundation, and WIC libraries and the Visual C++ runtime are System Libraries and aren't shipped. The DLL needs the Visual C++ 2015-2022 x64 runtime (`MSVCP140`, `VCRUNTIME140`, `VCRUNTIME140_1`, `CONCRT140`, `VCOMP140`) and, through CommonLibSSE-NG, the Address Library file for the running game version.
 
@@ -731,9 +731,9 @@ Limits by design:
 - CommonLibSSE-NG 6.4.0, SE and AE only. License moved from MIT to GPL-3.0-or-later with a corresponding-source bundle per release.
 - 5.5.0: the panorama module (section 15), with its own key, MCM page, and completion event, plus OpenCV 4 for the edge fill. The version is now read from the DLL at runtime, so MainQuest's `Version` always matches the installed plugin.
 - 5.5.1: the world is always frozen during a panorama, full spherical PNG and JPG files carry the 360 photo tag, and edge fill works on the uncropped edges. Added **Reload settings file**. Tall cylindrical and rectilinear panoramas no longer fail because of the widening step, and normal widening no longer counts as a warning.
-- M2.2 (unreleased): the content-aware edge fill (PatchMatch, OpenCV) was removed entirely — OpenCV is no longer a dependency. Every exported pixel is captured imagery; any uncovered pixel fails with `INCOMPLETE_COVERAGE`. The `EdgeFill` Papyrus parameter and the `PanoramaEdgeFill` setting are deprecated and ignored.
-- M2.4 to M2.10 (unreleased): the sweep captures an overscan margin, checks its own coverage, and takes recovery captures while the world is still frozen; the export is cropped to exactly the requested area.
-- 2026-12-28 (unreleased): fixed the capture loop that never ended once the sweep was complete, which left the camera unrestored, ignored cancel, and kept the MCM page locked. Fixed the coverage check comparing world headings with centre-relative angles. The player's view (orbit, tilt, zoom, heading) is now saved and restored, and the result is checked and logged. Pausing menus and the Main Menu cancel a panorama cleanly, and the MCM page unlocks after a cancel.
+- 5.5.2 (M2.2): the content-aware edge fill (PatchMatch, OpenCV) was removed entirely — OpenCV is no longer a dependency. Every exported pixel is captured imagery; any uncovered pixel fails with `INCOMPLETE_COVERAGE`. The `EdgeFill` Papyrus parameter and the `PanoramaEdgeFill` setting are deprecated and ignored.
+- 5.5.2 (M2.4 to M2.10): the sweep captures an overscan margin, checks its own coverage, and takes recovery captures while the world is still frozen; the export is cropped to exactly the requested area.
+- 5.5.2: fixed the capture loop that never ended once the sweep was complete, which left the camera unrestored, ignored cancel, and kept the MCM page locked. Fixed the coverage check comparing world headings with centre-relative angles. The player's view (orbit, tilt, zoom, heading) is now saved and restored, and the result is checked and logged. Pausing menus and the Main Menu cancel a panorama cleanly, and the MCM page unlocks after a cancel.
 
 ---
 

@@ -4,7 +4,7 @@ This document is the build recipe that accompanies the Corresponding Source
 for `Printscreen.dll` (GPL-3.0 section 6). Following it on a clean machine
 reproduces the released plugin.
 
-## Toolchain used for the 5.5.1 release
+## Toolchain used for the 5.5.2 release
 
 | Component | Version |
 |---|---|
@@ -26,7 +26,7 @@ line.
 ```powershell
 git clone https://github.com/Bill-Lea/Printscreenv5.git
 cd Printscreenv5
-git checkout v5.5.1
+git checkout v5.5.2
 cmake --preset release
 cmake --build --preset release
 ```

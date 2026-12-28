@@ -102,7 +102,6 @@ $script:LicenseNames = @{
     "zlib"          = @("zlib")
     "lodepng"       = @("lodepng")
     "nlohmann-json" = @("nlohmann-json", "nlohmann")
-    "opencv4"       = @("OpenCV")
     "rapidcsv"      = @("rapidcsv")
     "simpleini"     = @("simpleini")
     "spdlog"        = @("spdlog")
