@@ -52,7 +52,9 @@ String Function GetVersion() Global Native
 ; FreezeSimulation (M1): attempt to freeze the world simulation (NPCs, physics)
 ; during the capture via the engine's frozen-time free camera. The run writes
 ; Diagnostics\\FreezeDiag.json with the observed outcome (never assumed).
-String Function TakePanorama(String BasePath, String ImageType = "png", Float JpgQuality = 0.95, Float HorizontalCoverage = 180.0, Float VerticalCoverage = 90.0, Float CameraFOV = 0.0, Float MinimumOverlap = 30.0, Int Projection = 0, Int OutputWidth = 8192, Bool KeepSourceImages = False, Bool EdgeFill = False, Bool FreezeSimulation = False) Global Native
+; MainQuest always passes True. EdgeFill (M2.2) is DEPRECATED: content-aware
+; fill was removed; the native side accepts and ignores the argument.
+String Function TakePanorama(String BasePath, String ImageType = "png", Float JpgQuality = 0.95, Float HorizontalCoverage = 180.0, Float VerticalCoverage = 90.0, Float CameraFOV = 0.0, Float MinimumOverlap = 30.0, Int Projection = 0, Int OutputWidth = 8192, Bool KeepSourceImages = False, Bool EdgeFill = False, Bool FreezeSimulation = True) Global Native
 
 Float  Function GetPanoramaProgress() Global Native        ; 0.0 - 1.0
 String Function GetPanoramaStatus() Global Native          ; "<State>: <detail>"
