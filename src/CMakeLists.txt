@@ -301,7 +301,8 @@ set_target_properties(${PLUGIN_TARGET} PROPERTIES
 if(PRINTSCREEN_BUILD_TESTS)
   add_executable(gcpa_planner_tests "${PROJ_ROOT}/tests/gcpa_planner_tests.cpp"
                  "${CMAKE_CURRENT_LIST_DIR}/Panorama/PanoramaScanPlanner.cpp")
-  target_include_directories(gcpa_planner_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+  target_include_directories(gcpa_planner_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/.."
+                                                 "${CMAKE_CURRENT_LIST_DIR}")
   target_compile_features(gcpa_planner_tests PRIVATE cxx_std_20)
   set_target_properties(gcpa_planner_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -316,6 +317,15 @@ if(PRINTSCREEN_BUILD_TESTS)
   target_link_libraries(gcpa_corpus_test PRIVATE nlohmann_json::nlohmann_json)
   target_compile_features(gcpa_corpus_test PRIVATE cxx_std_20)
   set_target_properties(gcpa_corpus_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+  # M2.9 exact-crop math (ComputeExactCrop): engine-free geometry checks.
+  add_executable(gcpa_exactcrop_tests "${PROJ_ROOT}/tests/gcpa_exactcrop_tests.cpp"
+                 "${CMAKE_CURRENT_LIST_DIR}/Panorama/PanoramaStitchShared.cpp")
+  target_include_directories(gcpa_exactcrop_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/.."
+                                                 "${CMAKE_CURRENT_LIST_DIR}")
+  target_compile_features(gcpa_exactcrop_tests PRIVATE cxx_std_20)
+  set_target_properties(gcpa_exactcrop_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()
 

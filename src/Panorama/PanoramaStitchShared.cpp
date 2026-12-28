@@ -84,6 +84,75 @@ namespace PanoramaShared
         return static_cast<std::uint32_t>(std::lround(h));
     }
 
+    ExactCrop ComputeExactCrop(const Domain& a_dom, double a_reqHCovDeg,
+                               double a_reqVCovDeg)
+    {
+        ExactCrop c;
+        const std::uint32_t W = a_dom.width, H = a_dom.height;
+        c.width = W;
+        c.height = H;
+        c.deliveredHCovDeg = a_dom.hCov;
+        c.deliveredVCovDeg = a_dom.vCov;
+        if (W == 0 || H == 0)
+            return c;
+        const double reqH = std::clamp(a_reqHCovDeg, 0.0, a_dom.hCov);
+        const double reqV = std::clamp(a_reqVCovDeg, 0.0, a_dom.vCov);
+
+        // ---- x: margin columns dropped on each side (symmetric) ----
+        double dropX = 0.0;   // fraction of W dropped per side
+        const bool tanH = a_dom.projection == Projection::Rectilinear;
+        const double lonFrac = 1.0 - reqH / a_dom.hCov;               // equirect/cyl lon
+        const double tanFracH = tanH
+            ? 1.0 - std::tan(reqH * 0.5 * kD2R) / std::tan(a_dom.hCov * 0.5 * kD2R)
+            : 0.0;
+        dropX = tanH ? tanFracH : lonFrac;
+        // ---- y: margin rows dropped on each side ----
+        double dropY = 0.0;
+        if (a_dom.projection == Projection::Equirectangular) {
+            dropY = 1.0 - reqV / a_dom.vCov;
+        } else if (a_dom.projection == Projection::Cylindrical) {
+            dropY = 1.0 - std::tan(reqV * 0.5 * kD2R) /
+                           std::tan(a_dom.vCov * 0.5 * kD2R);
+        } else {
+            dropY = 1.0 - std::tan(reqV * 0.5 * kD2R) /
+                           std::tan(a_dom.vCov * 0.5 * kD2R);
+        }
+        if (dropX <= 0.0 && dropY <= 0.0)
+            return c;   // identity: requested == stitched domain
+
+        // Keep every pixel whose CENTRE is inside the requested box:
+        // first kept index = ceil(n*drop/2 - 0.5); symmetric, so the kept
+        // rectangle is [x0, W-x0) x [y0, H-y0).
+        const double mx = W * dropX * 0.5 - 0.5;
+        const double my = H * dropY * 0.5 - 0.5;
+        const std::uint32_t x0 = mx > 0.0
+            ? std::min<std::uint32_t>(static_cast<std::uint32_t>(std::ceil(mx)), (W - 1) / 2)
+            : 0u;
+        const std::uint32_t y0 = my > 0.0
+            ? std::min<std::uint32_t>(static_cast<std::uint32_t>(std::ceil(my)), (H - 1) / 2)
+            : 0u;
+        c.x0 = x0;
+        c.y0 = y0;
+        c.width = W - 2 * x0;
+        c.height = H - 2 * y0;
+        c.cropped = (x0 > 0 || y0 > 0);
+
+        // Delivered angular extent of the KEPT pixel centres.
+        const double keptX = static_cast<double>(W - 2 * x0 - 1) / W;
+        const double keptY = static_cast<double>(H - 2 * y0 - 1) / H;
+        if (tanH)
+            c.deliveredHCovDeg = 2.0 * std::atan(std::tan(a_dom.hCov * 0.5 * kD2R) * keptX) / kD2R;
+        else
+            c.deliveredHCovDeg = a_dom.hCov * keptX;
+        if (a_dom.projection == Projection::Equirectangular) {
+            c.deliveredVCovDeg = a_dom.vCov * keptY;
+        } else {
+            // cylindrical / rectilinear vertical: tangent axes
+            c.deliveredVCovDeg = 2.0 * std::atan(std::tan(a_dom.vCov * 0.5 * kD2R) * keptY) / kD2R;
+        }
+        return c;
+    }
+
     double RowLatitudeDeg(std::uint32_t a_y, const Domain& a_dom,
                           std::uint32_t a_x)
     {

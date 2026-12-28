@@ -92,6 +92,26 @@ namespace PanoramaShared
     std::uint32_t DeriveOutputHeight(Projection a_p, double a_hCov,
                                      double a_vCov, std::uint32_t a_W);
 
+    // ---- M2.9 exact output crop ----
+    // Pixel rectangle of the REQUESTED angular box (same centre as the
+    // stitched domain) inside the wider acquisition/realized-sweep domain.
+    // A pixel is kept when its CENTRE maps inside the requested box; the
+    // box and the domain share their centre, so the crop is symmetric.
+    // No resampling of any kind: the crop is a pure sub-image copy, so the
+    // exported requested region is the exact rendered pixels (mandate §11).
+    // `delivered*` record the angular extent the KEPT pixel centres
+    // actually span (equals the request within one pixel step).
+    struct ExactCrop
+    {
+        std::uint32_t x0 = 0, y0 = 0;          // first kept pixel (top-left)
+        std::uint32_t width = 0, height = 0;  // kept size == output size
+        double deliveredHCovDeg = 0.0;        // angular span of kept centres
+        double deliveredVCovDeg = 0.0;
+        bool cropped = false;                  // false = identity (keep all)
+    };
+    ExactCrop ComputeExactCrop(const Domain& a_dom, double a_reqHCovDeg,
+                               double a_reqVCovDeg);
+
     // Pixel-centre -> world direction (§13.2), per projection.
     // Shared by the CPU stitcher, the gain solve and the edge-fill
     // classification. The GPU shader mirrors it line for line.

@@ -88,6 +88,7 @@ namespace
         bool          showMenusKnown = false;
         bool          showMenus = false;
         bool          simulationFrozen = false;   // missing in the frame file = not verified
+        long long     timestampMs = 0;            // M2.10: capture duration evidence
     };
 
     struct PlanInfo
@@ -264,6 +265,9 @@ namespace
         }
         const auto sf = j.find("simulationFrozen");
         a_out.simulationFrozen = sf != j.end() && sf->is_boolean() && sf->get<bool>();
+        const auto ts = j.find("timestampMs");
+        if (ts != j.end() && ts->is_number())
+            a_out.timestampMs = ts->get<long long>();
         return true;
     }
 
@@ -641,8 +645,35 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     return;
                 }
             }
-            dom.width = opt.outputWidth ? opt.outputWidth : 8192u;
+            // ---- M2.9: exact output crop of the REQUESTED domain ----
+            // The stitched domain is the validated widened one (overscan /
+            // realized sweep). The user's output width applies to their
+            // REQUESTED region (mandate §11: preserve requested output
+            // resolution), so scale the render width so the requested box
+            // lands at ~opt.outputWidth pixels, then crop the exact requested
+            // angular boundaries out of the validated image. The crop is a
+            // pure sub-image copy — zero resampling (mandate §11).
+            const bool hasReq = plan.present && plan.hasRequested;
+            const double reqH = hasReq ? plan.requestedHCov : dom.hCov;
+            const double reqV = hasReq ? plan.requestedVCov : dom.vCov;
+            const std::uint32_t wantW = opt.outputWidth ? opt.outputWidth : 8192u;
+            if (hasReq && (reqH < dom.hCov - 1e-9 || reqV < dom.vCov - 1e-9)) {
+                // Wider render so the cropped width == the user's request.
+                // (Angular scale: cropW ~= W * reqH/dom.hCov for every
+                // projection, so W = wantW * dom.hCov/reqH gives wantW.)
+                const double scale = std::max(1.0, std::min(32.0, dom.hCov / reqH));
+                const double widePx = std::clamp<double>(std::llround(wantW * scale), 1.0, 65535.0);
+                dom.width = static_cast<std::uint32_t>(widePx);
+            } else {
+                dom.width = wantW;
+            }
             dom.height = PanoramaShared::DeriveOutputHeight(dom.projection, dom.hCov, dom.vCov, dom.width);
+
+            // Exact requested-boundary crop rectangle inside the widened
+            // domain (identity when the plan carries no requested box or it
+            // equals the domain).
+            const PanoramaShared::ExactCrop crop =
+                PanoramaShared::ComputeExactCrop(dom, reqH, reqV);
 
             // Memory inputs (spec 18), needed here to choose the edge-fill domain.
             std::uint64_t srcBytes = 0, maxFrame = 0;
@@ -669,24 +700,44 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                                      { "verticalCoverageDeg", dom.vCov },
                                      { "yawCenterDeg", dom.yawCenterDeg },
                                      { "centerPitchDeg", dom.centerPitchDeg } };
-                report["width"] = dom.width;
-                report["height"] = dom.height;
+                // M2.9: the EXPORTED geometry is the exact requested box.
+                report["width"] = crop.width;
+                report["height"] = crop.height;
+                if (crop.cropped) {
+                    report["stitchedDomain"] = { { "width", dom.width },
+                                                 { "height", dom.height },
+                                                 { "horizontalCoverageDeg", dom.hCov },
+                                                 { "verticalCoverageDeg", dom.vCov } };
+                    report["exactCrop"] = { { "x0", crop.x0 }, { "y0", crop.y0 },
+                                            { "requestedHorizontalCoverageDeg", reqH },
+                                            { "requestedVerticalCoverageDeg", reqV },
+                                            { "deliveredHorizontalCoverageDeg", crop.deliveredHCovDeg },
+                                            { "deliveredVerticalCoverageDeg", crop.deliveredVCovDeg },
+                                            { "resampled", false } };
+                }
             };
-            if (dom.height == 0 || dom.width > 65535 || dom.height > 65535) {
+            if (dom.height == 0 || dom.width > 65535 || dom.height > 65535 ||
+                crop.width == 0 || crop.height == 0 ||
+                crop.width > 65535 || crop.height > 65535) {
                 finish(false, "INVALID_OUTPUT_SIZE");
                 return;
             }
             std::uint32_t W = dom.width, H = dom.height;
             // Only a complete sphere is tagged as a 360 photo; viewers would
             // wrap anything narrower around the viewer with black gaps.
+            // M2.9: judged on the EXPORTED (requested) domain — a full-sphere
+            // request crops to itself and still tags.
             auto isSphere = [&]() {
+                const double outH = crop.cropped ? crop.deliveredHCovDeg : dom.hCov;
+                const double outV = crop.cropped ? crop.deliveredVCovDeg : dom.vCov;
                 return PanoramaImageWriter::CanTagSphere(container) &&
                        dom.projection == PanoramaShared::Projection::Equirectangular &&
-                       dom.hCov >= 359.99 && dom.vCov >= 179.99;
+                       outH >= 359.99 && outV >= 179.99;
             };
             bool sphereTag = isSphere();
             std::string sphereTagErr;
-            std::uint64_t outPx = static_cast<std::uint64_t>(W) * H;
+            std::uint64_t outPx = static_cast<std::uint64_t>(W) * H;   // stitched pixels (whole buffers)
+            const std::uint32_t outW = crop.width, outH = crop.height;  // EXPORTED geometry (M2.9)
             reportDomain();
             report["frames"] = metas.size();
 
@@ -695,9 +746,13 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 double fxSum = 0.0;
                 for (const auto& m : metas) fxSum += m.fx;
                 const double srcPxPerDeg = (fxSum / metas.size()) * PanoramaShared::kD2R;
-                double outPxPerDeg = W / dom.hCov;
+                // M2.9: judge the EXPORTED (requested) region's density —
+                // the overscan fringe is not part of the user's output.
+                const double effW = crop.cropped ? crop.width : W;
+                const double effHCov = crop.cropped ? crop.deliveredHCovDeg : dom.hCov;
+                double outPxPerDeg = effW / effHCov;
                 if (dom.projection == PanoramaShared::Projection::Rectilinear)
-                    outPxPerDeg = (W / (2.0 * std::tan(dom.hCov * 0.5 * PanoramaShared::kD2R))) *
+                    outPxPerDeg = (effW / (2.0 * std::tan(effHCov * 0.5 * PanoramaShared::kD2R))) *
                                   PanoramaShared::kD2R;
                 const double ratio = outPxPerDeg / std::max(1e-9, srcPxPerDeg);
                 report["resolution"] = { { "sourcePxPerDeg", srcPxPerDeg },
@@ -795,11 +850,14 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             // exact requested box (the acquisition/overscan fringe outside it
             // is not part of the acceptance criterion, mandate §9). The
             // verdict below uses ONLY these requested-region stats.
-            const bool hasReq = plan.present && plan.hasRequested;
-            const double reqH = hasReq ? plan.requestedHCov : dom.hCov;
-            const double reqV = hasReq ? plan.requestedVCov : dom.vCov;
             const Classifier classifierReq(dom, reach, reqH, reqV);
             CoverageStats reqStats;
+            // M2.9: uncovered count of the EXPORTED pixels — the exact
+            // requested box (crop rect) only. Fringe gaps outside the crop
+            // never reach the export and must not fail it (the classifierReq
+            // angular check is approximate at the boundary; this count is
+            // exact by construction).
+            std::uint64_t exportedUncovered = 0;
 
             std::vector<std::uint8_t> wholeBGRA, wholeCov;
             std::unique_ptr<PanoramaImageWriter> panoWriter;
@@ -811,6 +869,14 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 classifier.Band(y0, rows, c, stats);
                 if (hasReq)
                     classifierReq.Band(y0, rows, c, reqStats);
+                // M2.9: exact exported-pixel coverage — the crop rect.
+                const std::uint32_t yEnd = std::min(y0 + rows, crop.y0 + outH);
+                for (std::uint32_t y = (y0 > crop.y0 ? y0 : crop.y0); y < yEnd; ++y) {
+                    const std::uint8_t* row = c + static_cast<std::size_t>(y - y0) * W + crop.x0;
+                    for (std::uint32_t x = 0; x < outW; ++x)
+                        if (!row[x])
+                            ++exportedUncovered;
+                }
                 if (wholeMode) {
                     std::memcpy(wholeBGRA.data() + static_cast<std::size_t>(y0) * W * 4, b,
                                 static_cast<std::size_t>(rows) * W * 4);
@@ -818,7 +884,20 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                                 static_cast<std::size_t>(rows) * W);
                     return true;
                 }
-                return panoWriter->WriteRows(b, rows, W * 4, sinkErr);
+                // M2.9 streamed mode: crop the exact requested box on the
+                // fly. Rows outside [crop.y0, crop.y0+outH) are skipped;
+                // kept rows are handed to the writer as an offset pointer
+                // with the FULL row stride (WriteRows reads width*bpp from
+                // each stride-sized row), so no copy, no resampling.
+                const std::uint32_t bandYEnd = y0 + rows;
+                if (bandYEnd <= crop.y0 || y0 >= crop.y0 + outH)
+                    return true;   // band entirely outside the crop
+                const std::uint32_t skip = y0 > crop.y0 ? 0u : crop.y0 - y0;
+                const std::uint32_t inY0 = y0 + skip;   // first kept row in band coords
+                const std::uint32_t kept = std::min(rows - skip, (crop.y0 + outH) - inY0);
+                return panoWriter->WriteRows(b + static_cast<std::size_t>(skip) * W * 4
+                                                 + static_cast<std::size_t>(crop.x0) * 4,
+                                             kept, W * 4, sinkErr);
             };
             auto progress = [&](double f) {
                 SetStatus(std::string("Stitching (") + (stitchingGpu ? "GPU" : "CPU") + ") " +
@@ -830,6 +909,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             auto beginAttempt = [&]() -> bool {
                 stats = CoverageStats{};
                 reqStats = CoverageStats{};
+                exportedUncovered = 0;
                 if (wholeMode) {
                     wholeBGRA.assign(outPx * 4, 0);
                     wholeCov.assign(outPx, 0);
@@ -838,7 +918,9 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 panoWriter = std::make_unique<PanoramaImageWriter>();
                 if (sphereTag)
                     panoWriter->RequestSphereTag();
-                if (!panoWriter->Open(panoPath.wstring(), W, H, container, false, opt.jpgQuality, sinkErr))
+                // M2.9: the file carries the EXPORTED geometry (exact
+                // requested box), even though the stitch domain is wider.
+                if (!panoWriter->Open(panoPath.wstring(), outW, outH, container, false, opt.jpgQuality, sinkErr))
                     return false;
                 return true;
             };
@@ -997,12 +1079,12 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     cov["requestedUncoveredPercent"] =
                         100.0 * double(reqStats.uncovered) /
                         std::max<std::uint64_t>(1, outPx);   // of the full output; see requestedCoveragePercent
-                    // Exact percent within the requested region: count its
-                    // pixels from the domain geometry.
-                    const double fracH = std::min(1.0, reqH / dom.hCov);
-                    const double fracV = std::min(1.0, reqV / dom.vCov);
-                    const std::uint64_t reqPx = std::max<std::uint64_t>(
-                        1, static_cast<std::uint64_t>(outPx * fracH * fracV));
+                    // Exact percent within the requested region: the crop
+                    // keeps exactly the requested-box pixels, so its pixel
+                    // count IS the requested-region total (M2.9).
+                    const std::uint64_t reqPx = hasReq
+                        ? static_cast<std::uint64_t>(crop.width) * crop.height
+                        : outPx;
                     cov["requestedCoveragePercent"] =
                         100.0 * (1.0 - double(reqStats.uncovered) / double(reqPx));
                 } else {
@@ -1017,15 +1099,40 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             };
             reportCoverage();
 
+            // ---- M2.9: crop the whole-mode buffers to the exact requested box ----
+            // Pure in-place sub-image copy (memmove per row); no resampling.
+            // After this, wholeBGRA/wholeCov are outW x outH and describe the
+            // EXPORTED image exactly.
+            if (wholeMode && crop.cropped) {
+                const std::uint32_t srcStride = W, dstStride = outW;
+                for (std::uint32_t y = 0; y < outH; ++y) {
+                    const std::size_t src = static_cast<std::size_t>(y + crop.y0) * srcStride + crop.x0;
+                    const std::size_t dst = static_cast<std::size_t>(y) * dstStride;
+                    if (src != dst) {
+                        std::memmove(wholeBGRA.data() + dst * 4, wholeBGRA.data() + src * 4,
+                                     static_cast<std::size_t>(outW) * 4);
+                        std::memmove(wholeCov.data() + dst, wholeCov.data() + src, outW);
+                    }
+                }
+                wholeBGRA.resize(static_cast<std::size_t>(outW) * outH * 4);
+                wholeCov.resize(static_cast<std::size_t>(outW) * outH);
+                if (crop.width != wantW)
+                    warn("OUTPUT_WIDTH_ADJUSTED",
+                         "the requested " + std::to_string(wantW) +
+                         " px output width landed on " + std::to_string(outW) +
+                         " px: the crop keeps whole pixels whose centres lie inside the "
+                         "requested angular boundaries (no resampling)");
+            }
+
             // ---- M2.6 GCPA: coverage-mask diagnostic export (whole mode) ----
             // 8-bit PNG, 255 = valid captured contribution, 0 = none. Pure
-            // geometry (the band coverage byte), never brightness. Optional
-            // and cheap: written only when the whole-image mask exists.
+            // geometry (the band coverage byte), never brightness. Exported
+            // at the OUTPUT geometry (post-crop), matching the image file.
             if (wholeMode) {
                 SetStatus("Writing coverage mask", 93.0);
                 std::string merr;
                 const fs::path maskPath = diag / L"CoverageMask.png";
-                if (!WriteWholeImage(maskPath, wholeCov.data(), W, H,
+                if (!WriteWholeImage(maskPath, wholeCov.data(), outW, outH,
                                      PanoramaImageWriter::Format::Gray8, merr))
                     warn("COVERAGE_MASK_WRITE_FAILED", merr);
             }
@@ -1039,7 +1146,8 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             if (wholeMode) {
                 SetStatus("Encoding " + U8(panoPath.filename()), 92.0);
                 std::string werr;
-                if (!WriteWholeImage(panoPath, wholeBGRA.data(), W, H,
+                // M2.9: encode the cropped (exact requested box) buffers.
+                if (!WriteWholeImage(panoPath, wholeBGRA.data(), outW, outH,
                                      PanoramaImageWriter::Format::BGRA32, werr, container,
                                      opt.jpgQuality, sphereTag, &sphereTagErr)) {
                     report["writeError"] = werr;
@@ -1052,24 +1160,22 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 warn("SPHERE_TAG_FAILED",
                      "the panorama was saved, but without the 360 photo tag: " + sphereTagErr);
 
-            // ================= 8. Coverage verdict (M2.7 GCPA, §14.2.5.5) =================
+            // ================= 8. Coverage verdict (M2.7/M2.9 GCPA) =================
             // Acceptance criterion (mandate §9): InvalidOutputPixels = 0
-            // within the REQUESTED output region — not merely in the wider
-            // acquisition/overscan output. No synthetic fill exists: any
-            // uncovered pixel is an explicit failure. The capture stage has
+            // among the EXPORTED pixels — counted exactly over the crop
+            // rectangle (the requested box), which by construction is the
+            // exported image. No synthetic fill exists: any uncovered
+            // exported pixel is an explicit failure. The capture stage has
             // already run its bounded in-session recovery (predicted gaps →
             // targeted re-captures while the freeze held); a gap that survives
             // to here means recovery was exhausted or refused (see
             // Diagnostics\CoveragePrediction.json).
-            const std::uint64_t remaining = hasReq ? reqStats.uncovered : stats.uncovered;
-            const std::uint64_t requestedTotal = hasReq
-                ? [&]() {
-                    const double fracH = std::min(1.0, reqH / dom.hCov);
-                    const double fracV = std::min(1.0, reqV / dom.vCov);
-                    return std::max<std::uint64_t>(1,
-                        static_cast<std::uint64_t>(outPx * fracH * fracV));
-                }()
-                : outPx;
+            const std::uint64_t remaining = exportedUncovered;
+            // M2.9: the crop keeps exactly the requested-box pixels, so the
+            // exported image has outW*outH pixels — that IS the requested
+            // region's total.
+            const std::uint64_t requestedTotal =
+                static_cast<std::uint64_t>(outW) * outH;
             report["remainingUncoveredPixels"] = remaining;
             report["imageType"] = util::wstring_to_utf8(std::wstring(PanoramaImageWriter::Extension(container) + 1));
             report["imagePath"] = U8(panoPath);
@@ -1086,15 +1192,20 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 m["schemaVersion"] = "1.0";
                 m["generator"] = "PrintscreenV5";
                 m["image"] = U8(panoPath.filename());
-                const double latMax = dom.centerPitchDeg + dom.vCov * 0.5;
+                // M2.9: the metadata describes the EXPORTED image = the exact
+                // requested box (delivered extents within one pixel step of
+                // the request; see coverage.requested* below).
+                const double outHCov = crop.cropped ? crop.deliveredHCovDeg : dom.hCov;
+                const double outVCov = crop.cropped ? crop.deliveredVCovDeg : dom.vCov;
+                const double latMax = dom.centerPitchDeg + outVCov * 0.5;
                 m["panorama"] = {
                     { "projection", PanoramaShared::ProjectionName(dom.projection) },
-                    { "width", W }, { "height", H },
-                    { "horizontalCoverageDegrees", dom.hCov },
-                    { "verticalCoverageDegrees", dom.vCov },
-                    { "longitudeMinDegrees", -dom.hCov * 0.5 },
-                    { "longitudeMaxDegrees", dom.hCov * 0.5 },
-                    { "latitudeMinDegrees", latMax - dom.vCov },
+                    { "width", outW }, { "height", outH },
+                    { "horizontalCoverageDegrees", outHCov },
+                    { "verticalCoverageDegrees", outVCov },
+                    { "longitudeMinDegrees", -outHCov * 0.5 },
+                    { "longitudeMaxDegrees", outHCov * 0.5 },
+                    { "latitudeMinDegrees", latMax - outVCov },
                     { "latitudeMaxDegrees", latMax },
                     { "centerYawDegrees", dom.yawCenterDeg },
                     { "centerPitchDegrees", dom.centerPitchDeg },
@@ -1118,6 +1229,21 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "simulationFrozen", allFrozen },
                     { "fixedOpticalCenter", true }
                 };
+                // M2.10: planned vs actual image count and capture duration,
+                // from the per-frame timestamps the capture stage recorded.
+                if (plan.captures.size() > 0)
+                    cap["plannedImageCount"] = plan.captures.size();
+                if (plan.present) {
+                    long long tsMin = LLONG_MAX, tsMax = LLONG_MIN;
+                    for (const auto& fm : metas) {
+                        if (fm.timestampMs == 0)
+                            continue;
+                        tsMin = std::min(tsMin, fm.timestampMs);
+                        tsMax = std::max(tsMax, fm.timestampMs);
+                    }
+                    if (tsMin <= tsMax)
+                        cap["captureDurationMs"] = tsMax - tsMin;
+                }
                 if (f0.hasPose)
                     cap["cameraPosition"] = { f0.pos[0], f0.pos[1], f0.pos[2] };
                 m["capture"] = cap;
@@ -1158,8 +1284,17 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "coveragePercent",
                       100.0 * (1.0 - double(remaining) / double(requestedTotal)) },
                     { "invalidOutputPixels", remaining },
-                    { "coverageValidationPassed", remaining == 0 }
+                    { "coverageValidationPassed", remaining == 0 },
+                    // M2.9/M2.10: delivered vs requested output geometry.
+                    { "requestedOutputWidthPx", wantW },
+                    { "deliveredOutputWidthPx", outW },
+                    { "deliveredOutputHeightPx", outH },
+                    { "outputResampled", false }
                 };
+                // M2.10: the run's failure reason, when this metadata is
+                // written on a failed (incomplete-coverage) export.
+                if (remaining > 0)
+                    m["coverage"]["failureReason"] = "INCOMPLETE_COVERAGE";
                 // Recovery evidence (capture stage wrote the prediction).
                 if (fs::exists(diag / L"CoveragePrediction.json")) {
                     std::ifstream pf(diag / L"CoveragePrediction.json", std::ios::binary);

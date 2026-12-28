@@ -14,9 +14,9 @@
 | M2.5 | Revised camera scan planning | **DONE** | capture plans the ACQUISITION domain; realized orientations recorded per frame; commit `2f8289b` |
 | M2.6 | Coverage masks | **DONE** (mask semantics unchanged — already exact; `Diagnostics\CoverageMask.png` export added, whole mode) | commit `2f8289b` |
 | M2.7 | Coverage validation + recovery | **DONE** (requested-region verdict + in-session bounded recovery, same freeze) | commit `2f8289b`; real-corpus validation PASS |
-| M2.8 | Game-state preservation integration | **DONE** (recovery gated on the live freeze: `PanoramaFreeze::IsFrozen()`; refused with `SCENE_STATE_LOST` otherwise) | design §3 D5; capture-stage code |
-| M2.9 | Exact output cropping | DESIGN SET (D6; not implemented in Phase B — output remains the validated widened domain; requested-region crop is the M2.9 step) | `M2_GCPA_Design.md` §3 D6 |
-| M2.10 | Metadata and diagnostics | **DONE** (GCPA fields per §12: requested/acquisition FOVs, margins, coveragePercent, invalidOutputPixels, recovery evidence; `CoveragePrediction.json`) | commit `2f8289b` |
+| M2.8 | Game-state preservation integration | **DONE** (recovery gated on an observably-held freeze: without freezeSimulation or once `PanoramaFreeze::IsFrozen()` goes false, recovery is REFUSED with `SCENE_STATE_LOST`; audit of all failure/cancel/exception/normal paths below) | design §3 D5; capture-stage code; Phase C audit |
+| M2.9 | Exact output cropping | **DONE** (`ComputeExactCrop` in `PanoramaStitchShared`; whole-mode in-place crop, streamed-mode row slicing; render width scaled so the requested box lands at the user's output width; `PanoramaFillDomain.h` DELETED — zero references, fill-era remnant; open point 5 resolved) | offline exact-boundary tests ALL PASS (below) | commit (this phase) |
+| M2.10 | Metadata and diagnostics | **DONE** (GCPA fields per §12: requested/acquisition FOVs, margins, coveragePercent, invalidOutputPixels, recovery evidence; `CoveragePrediction.json`; Phase C adds plannedImageCount, captureDurationMs, delivered/requested output geometry, outputResampled=false, failureReason) | commit (this phase) |
 | M2.11 | Testing | **IN PROGRESS** (offline planner + corpus tests PASS; in-game manual tests pending Bill) | below |
 
 ## M2.1 — Audit (complete)
@@ -96,6 +96,48 @@ Commits: `d86619a` (M2.4), `2f8289b` (M2.5–M2.7). Pre-existing uncommitted WIP
 4. Cancel mid-capture and mid-stitch (Test 10) — camera/UI/freeze restored.
 5. If a gap ever occurs: confirm the run FAILS with INCOMPLETE_COVERAGE (no silent fill, no shrunken export) and Diagnostics carries CoverageMask.png + CoveragePrediction.json.
 
+## Phase C (M2.8–M2.10) — implemented 2026-12-27
+
+### M2.8 — game-state preservation audit (completion)
+Audited every exit path of the capture stage against the mandate §10 checklist:
+
+- **Normal completion**: `restoreAll()` (freeze → camera → UI, in that order) before `finish()`; the pre-engage camera snapshot is taken BEFORE `Engage()` (M2.3 fix), so restore is never confused with our own frozen state.
+- **Failure**: every early `fail()` calls `PanoramaFreeze::Release()` first (logs an error if the release did not run); UI-guard failures restore the guard before failing.
+- **Exceptions**: RAII `FreezeReleaser` (declared before `PanoramaCamera cam`, destroyed first) releases the freeze; `cam`/`guard` destructors are idempotent `Restore()`s; the catch-all handler calls `fail()`.
+- **Cancellation**: `Cancelled` exception → same `fail("CANCELLED")` path.
+- **Recovery captures**: previously gated only when `freezeSimulation` was ON — a non-freeze run could append recovery captures against a LIVE scene (scene-state mixing, mandate §10 violation). **Fixed in Phase C**: recovery now requires `cfg.freezeSimulation && PanoramaFreeze::IsFrozen()`; otherwise refused with `SCENE_STATE_LOST` and the run fails honestly at stitch time.
+- **Freeze duration**: the geometric validation + targeted recovery loop runs INSIDE the sweep (cheap math, no image work) before any restore; expensive stitching happens after release. Freeze diag (`FreezeDiag.json`) records `freezeHeldForAllFrames` including recovery frames.
+
+### M2.9 — exact output cropping (the `PanoramaFillDomain.h` open point resolved)
+
+- **`PanoramaFillDomain.h` DELETED.** It was untracked, unreferenced (SelectString over all sources: zero includes), and documented EdgeFill-era widening (`Widen`, `CropToClean`) that no longer matches the pipeline (post-M2.2 there is no fill stage; the M3 widening supersedes `Widen`). The design-D6 "commit cleaned or fold" question resolves to: delete — its `CropToClean` idea was re-implemented cleanly as `PanoramaShared::ComputeExactCrop` (pure function, `PanoramaStitchShared`).
+- **`ComputeExactCrop(dom, reqH, reqV)`**: projection-aware pixel rectangle of the requested angular box inside the widened domain. A pixel is kept iff its CENTRE maps inside the requested box (per-axis exact math for equirect lon/lat, cylindrical lon + tan(lat), rectilinear tan(x)/tan(y)); the box shares the domain centre, so the crop is symmetric. Returns the kept rect plus the DELIVERED angular extents of the kept pixel centres (equals the request within ~2 pixel steps). Zero resampling: the crop is a pure sub-image copy (mandate §11).
+- **Service wiring**: when the plan carries the requested box (all post-M2.4 plans), the render width is scaled (`wantW * dom.hCov/reqH`, capped) so the CROPPED width lands on the user's requested output width; the writer, report, metadata, resolution-ratio warning, sphere tag (full-sphere request crops to itself and still tags) and `CoverageMask.png` diagnostic all use the EXPORTED geometry. Whole mode crops the buffers in place (memmove); streamed mode slices the crop rect out of each band (offset pointer + full stride — WIC reads `width*bpp` per row, no copy).
+- **Verdict tightened (M2.7+M2.9)**: the acceptance count is now EXACT — uncovered pixels are counted over the crop rectangle itself (`exportedUncovered`), not over an angular approximation of the requested box. Overscan-fringe gaps outside the crop can never fail (or appear in) the export; any uncovered EXPORTED pixel fails with `INCOMPLETE_COVERAGE`.
+- **Honesty at the boundary**: `OUTPUT_WIDTH_ADJUSTED` warning when the pixel-centre crop lands within ±1 px of the requested output width (no resampling to force an exact pixel count); metadata records `requestedOutputWidthPx` vs `deliveredOutputWidthPx/HeightPx` and the delivered angular extents.
+
+### M2.10 — metadata/logging completion
+Added to the §24 metadata: `capture.plannedImageCount` (from the plan), `capture.captureDurationMs` (first→last frame `timestampMs`), `coverage.failureReason` (`INCOMPLETE_COVERAGE`, on failed exports), `coverage.requestedOutputWidthPx`/`deliveredOutputWidthPx`/`deliveredOutputHeightPx`/`outputResampled:false`, and the stitch report gains `exactCrop` (x0/y0, requested vs delivered extents) + `stitchedDomain`. The `panorama` block now describes the EXPORTED image (delivered extents), not the stitched overscan.
+
+### Phase C offline validation (executed 2026-12-27)
+- `tests/gcpa_exactcrop_tests.exe` — NEW: 31 geometry scenarios (equirect/cylindrical/rectilinear × standard/wide/ring-360/full-sphere/high-pitch × standard/tight/tiny requests) verifying per kept pixel that its centre is inside the requested box, that no in-box pixel was dropped (out-of-crop neighbours are outside the box), delivered extents within ~2 pixel steps, identity cases, and the scaled-width geometry (target 8192 → delivered 8192×4095): **ALL PASS (0 failures)**.
+- `gcpa_planner_tests.exe`: ALL PASS (regression). `gcpa_corpus_test.exe`: PASS ×3 on the real Masterstroke corpora (3 of 7 directories are complete corpora; the rest lack frames/plan).
+- Release build (Ninja/MSVC/vcpkg): succeeded; DLL SHA-256 `05CF7B32E7377AA6491856D57DC6A6CAF3AD3F59EBE12A83490E1AAC10DE6D2F` == deployed `C:\Modding\Mo2\Mods\Printscreen\SKSE\Plugins\Printscreen.dll` (post-build copy verified).
+- Binary scan: no `EdgeFill`/`PatchMatch`/`opencv`/`seamlessClone` strings; `exactCrop`, `deliveredHorizontalCoverageDeg`, `captureDurationMs`, `OUTPUT_WIDTH_ADJUSTED`, `INCOMPLETE_COVERAGE`, `SCENE_STATE_LOST` all present.
+- Test CMake: `gcpa_planner_tests` gained the missing `src` include dir (it only built standalone-cl before); exactcrop target added under `PRINTSCREEN_BUILD_TESTS=ON`.
+
+## Known limitations (post-Phase C)
+
+- Streamed-mode outputs still carry coverage only via the alpha channel (PNG/TIF); `CoverageMask.png` stays whole-mode only (the crop itself works in streamed mode via row slicing).
+- In-session recovery is planner-geometric only (content-level gaps hard-fail at stitch time, by design), and now REQUIRES the simulation freeze: non-freeze runs fail honestly instead of mixing scene states.
+- Delivered output geometry equals the request to whole-pixel (centre-in-box) precision; ±1 px width adjustments are warned (`OUTPUT_WIDTH_ADJUSTED`) rather than resampled away.
+
+## Next steps
+
+1. M2.11 in-game manual tests (Bill): the Phase B list, now checking the EXPORT is the exact requested box (metadata `delivered*` ≈ request; `exactCrop` in the stitch report) — plus a non-freeze run with an induced gap to confirm the `SCENE_STATE_LOST` refusal.
+2. Optional: incremental band re-stitch for recovery attempts (design §5.2).
+3. Optional: streamed-path validation via the alpha channel (design §5.3).
+
 ## Known limitations (post-Phase B)
 
 - M2.9 exact crop not yet implemented: the exported image is the validated widened (realized-sweep/overscan) domain; the requested region is fully inside it and verified, but the output geometry is still the widened one.
@@ -105,14 +147,11 @@ Commits: `d86619a` (M2.4), `2f8289b` (M2.5–M2.7). Pre-existing uncommitted WIP
 
 ## Next steps (after Phase B)
 
-1. M2.9: resolve `PanoramaFillDomain.h` status; implement the exact requested-region crop (design §3 D6) — output geometry becomes the user's exact requested box, cropped from the validated overscan domain.
-2. M2.11 in-game: the manual test list in the Phase B section above (Bill).
-3. Optional: incremental band re-stitch for recovery attempts (design §5.2) — the current full re-stitch per recovery is acceptable at default bounds.
-4. Optional: streamed-path validation via the alpha channel (design §5.3) so huge outputs can also host recovery verdicts.
+*(Superseded by the post-Phase C list above: M2.9 is done.)*
 
 ## Known limitations (current state, post-Phase A)
 
-*(Superseded by the post-Phase B list above.)*
+*(Superseded by the post-Phase C list above.)*
 
 - No recovery captures yet: a coverage gap fails the run; the user must re-take the panorama.
 - Overscan is not yet planned: the current guarantee comes from the planner's validated grid + M3 realized-sweep widening (keeps everything captured; requested region may still sit at the very edge of coverage).
