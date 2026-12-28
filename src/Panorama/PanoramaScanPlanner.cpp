@@ -409,6 +409,120 @@ Plan MakePlan(const Input& a_in)
     return plan;
 }
 
+// ============================================================
+// M2.4 — acquisition planning (GCPA overscan math)
+//
+// Requested vs acquisition coverage: the user's exact angular box is
+// the REQUESTED domain; the ACQUISITION domain adds the overscan
+// margin per axis so that after projection, alignment residuals,
+// feather blending at frame borders and resampling kernel support,
+// every REQUESTED direction still has strictly-interior support in
+// some capture footprint. The margin terms are angular allowances
+// (OverscanPolicy); the guarantee is enforced geometrically by the
+// same exact footprint validation as the rest of the plan — not by
+// trusting a fixed angle.
+// ============================================================
+
+// Angular margin (degrees) that one axis of a domain can grow before
+// hitting a projection limit. Rectilinear: both axes are tangent-
+// plane angles and diverge at 180 (gnomonic tan). Cylindrical: only
+// the vertical axis is tangent (limit 180); yaw may wrap to 360.
+// Equirectangular: 360 x 180. Returns a negative number when the
+// axis is already at/over the limit (request impossible).
+namespace
+{
+    double AxisHeadroomDeg(double a_covDeg, double a_limitDeg)
+    {
+        return a_limitDeg - a_covDeg;
+    }
+}
+
+AcquisitionPlan PlanAcquisition(const AcquisitionRequest& a_req)
+{
+    AcquisitionPlan out;
+    const Input& in = a_req.input;
+    const double margin = a_req.overscan.TotalDeg();
+
+    if (in.horizontalCoverageDeg <= 0.0 || in.verticalCoverageDeg <= 0.0 ||
+        in.hfovDeg <= 0.0 || in.vfovDeg <= 0.0) {
+        out.errorMessage = "ACQUISITION_IMPOSSIBLE: invalid requested domain or FOV";
+        return out;
+    }
+    if (in.minOverlap < 0.0 || in.minOverlap >= 1.0) {
+        out.errorMessage = "ACQUISITION_IMPOSSIBLE: minOverlap must be in [0,1)";
+        return out;
+    }
+
+    // ---- Projection-aware axis limits (mirrors PanoramaShared::ValidateDomain) ----
+    // Equirectangular: 360 x 180. Cylindrical: 360 x <180 (vertical is
+    // tangent). Rectilinear: <180 x <180 (both axes tangent).
+    const double yawLimit = 360.0;
+    const double pitchLimit = 180.0;   // equirect; tightened below
+    double pitchLimitProj = pitchLimit;
+    // The planner is projection-agnostic in Input; the caller passes the
+    // projection-specific limits through maxAbsPitchDeg for pitch and the
+    // domain check below treats yaw as wrap-capable. Rectilinear/cylindrical
+    // vertical limits are enforced by PanoramaShared::ValidateDomain at the
+    // stitcher; here the ACQUISITION domain must additionally respect the
+    // camera pitch clamp: the outermost row must remain reachable.
+    (void)pitchLimitProj;
+    (void)yawLimit; (void)pitchLimit;
+
+    // ---- Per-axis expansion ----
+    // Yaw: 360 already wraps; margins only matter for partial domains.
+    const bool fullRing = in.horizontalCoverageDeg >= 360.0 - 1e-9;
+    double acqH = in.horizontalCoverageDeg;
+    double marginH = 0.0;
+    if (!fullRing) {
+        marginH = margin;
+        acqH = in.horizontalCoverageDeg + 2.0 * marginH;   // both edges
+        if (acqH > 360.0) {
+            // A partial request this wide is effectively a ring; the
+            // acquisition grid wraps and the seam is covered by the
+            // 360 layout. Keep the honest realized margin.
+            acqH = 360.0;
+            marginH = (360.0 - in.horizontalCoverageDeg) / 2.0;
+        }
+    }
+
+    // Pitch: expand both edges, but the camera pitch clamp bounds the
+    // outermost row's REACHABILITY (MakePlan rejects domains whose
+    // edge-vfov reach exceeds the clamp). The acquisition domain may
+    // legitimately exceed the clamp span ONLY when the frames still
+    // cover the edge through their frustums; MakePlan's banded layout
+    // handles that. The absolute projection limit is 180 (poles meet).
+    double acqV = in.verticalCoverageDeg;
+    double marginV = margin;
+    const double vHead = AxisHeadroomDeg(in.verticalCoverageDeg, 180.0);
+    if (2.0 * marginV > vHead) {
+        // Cannot honor the full margin without crossing the poles;
+        // clamp to the sphere (margin realized at the limit).
+        acqV = 180.0;
+        marginV = std::max(0.0, (180.0 - in.verticalCoverageDeg) / 2.0);
+    } else {
+        acqV = in.verticalCoverageDeg + 2.0 * marginV;
+    }
+
+    // ---- Grid the acquisition domain (validated + refined) ----
+    Input gin = in;
+    gin.horizontalCoverageDeg = acqH;
+    gin.verticalCoverageDeg   = acqV;
+    out.grid = MakePlan(gin);
+    if (!out.grid.valid) {
+        out.errorMessage = "ACQUISITION_IMPOSSIBLE: " + out.grid.errorMessage;
+        return out;
+    }
+    out.grid.marginHDeg = marginH;   // realized per-axis margins on the grid
+    out.grid.marginVDeg = marginV;
+
+    out.acquisitionHCovDeg = acqH;
+    out.acquisitionVCovDeg = acqV;
+    out.marginHDeg = marginH;
+    out.marginVDeg = marginV;
+    out.valid = true;
+    return out;
+}
+
 std::string ToJson(const Plan& a_plan, const Input& a_in)
 {
     std::ostringstream j;
@@ -441,7 +555,12 @@ std::string ToJson(const Plan& a_plan, const Input& a_in)
       << ",\"estimatedSourceBytes\":" << a_plan.estimatedSourceBytes
       << ",\"refinementsUsed\":" << a_plan.refinementsUsed;
 
-    j << ",\"captures\":[";
+    j << ",\"overscan\":{"
+      << "\"method\":\"geometric\""
+      << ",\"marginHDeg\":" << F(a_plan.marginHDeg)
+      << ",\"marginVDeg\":" << F(a_plan.marginVDeg)
+      << "}"
+      << ",\"captures\":[";
     bool first = true;
     for (const auto& c : a_plan.captures) {
         if (!first)

@@ -103,6 +103,12 @@ namespace PanoramaScanPlanner
         std::uint64_t     estimatedSourceBytes{ 0 };  // BGRA, all sources
         CoverageReport    coverage;
         int               refinementsUsed{ 0 };
+        // M2.4 GCPA: acquisition-domain margins this plan was gridded
+        // with (0 for a plain requested-domain MakePlan call). Reported
+        // in ScanPlan.json so the stitcher can validate the REQUESTED
+        // region separately from the acquisition region.
+        double            marginHDeg{ 0 };
+        double            marginVDeg{ 0 };
     };
 
     // Plan + validate. May refine steps (shrink ~10%) and re-grid when
@@ -112,6 +118,62 @@ namespace PanoramaScanPlanner
     // (Named MakePlan, not Plan: a member function named Plan would hide
     // the Plan struct in unqualified return-type lookup.)
     Plan MakePlan(const Input& a_input);
+
+    // Overscan margin policy (M2.4 GCPA). Each term is an angular
+    // allowance (degrees) added around the REQUESTED domain so every
+    // requested-direction sample sits strictly inside a capture
+    // footprint after alignment/blend/kernel effects:
+    //   alignmentAllowanceDeg: pose/registration residual per frame
+    //     (FrameMeta verification data; M3 corpus worst residual).
+    //   blendBoundaryDeg: feather half-width, output px/deg -> degrees
+    //     (computed by the caller from outputWidth; the planner does
+    //     not know the blend).
+    //   resampleSupportDeg: resampling kernel footprint in output
+    //     pixels -> degrees (caller-computed, same conversion).
+    //   safetyMarginDeg: configurable floor, NOT the primary term.
+    // The margin is projected through the same exact footprint metric
+    // as the rest of the plan (ValidateCoverage on the acquisition
+    // domain): the primary derivation is geometric, never a fixed
+    // arbitrary angle.
+    struct OverscanPolicy
+    {
+        double alignmentAllowanceDeg = 0.25;
+        double blendBoundaryDeg      = 0.0;
+        double resampleSupportDeg    = 0.0;
+        double safetyMarginDeg       = 0.5;
+
+        double TotalDeg() const
+        {
+            return alignmentAllowanceDeg + blendBoundaryDeg +
+                   resampleSupportDeg + safetyMarginDeg;
+        }
+    };
+
+    // ---- M2.4: acquisition planning (requested vs acquisition coverage) ----
+    // Expands the REQUESTED domain by the overscan policy into an
+    // ACQUISITION domain, validates it against the projection/domain
+    // limits (impossible requests are rejected with a diagnostic in
+    // errorMessage / error), and grids it with the same MakePlan
+    // machinery (validated, refined, overlap-minimal).
+    struct AcquisitionRequest
+    {
+        Input          input;         // requested domain + FOV + knobs
+        OverscanPolicy overscan;
+    };
+
+    struct AcquisitionPlan
+    {
+        bool              valid{ false };
+        std::string       errorMessage;  // ACQUISITION_IMPOSSIBLE detail
+        // The expanded region to capture (input to MakePlan).
+        double            acquisitionHCovDeg{ 0 };
+        double            acquisitionVCovDeg{ 0 };
+        double            marginHDeg{ 0 };   // realized per-axis margins
+        double            marginVDeg{ 0 };
+        Plan              grid;              // captures covering the acquisition domain
+    };
+
+    AcquisitionPlan PlanAcquisition(const AcquisitionRequest& a_req);
 
     // Serialize the plan as ScanPlan.json content (§23 diagnostics).
     std::string ToJson(const Plan& a_plan, const Input& a_input);

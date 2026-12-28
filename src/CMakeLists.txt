@@ -12,6 +12,9 @@ set(PLUGIN_TOML "Printscreen.toml" CACHE STRING "Plugin .toml to deploy (relativ
 set(PLUGIN_DB_FILES "" CACHE STRING "Semicolon-separated list of DB files to copy (relative to repo root)")
 set(PLUGIN_DB_GLOB "*.db" CACHE STRING "Glob for DB files to copy if PLUGIN_DB_FILES is empty")
 option(PRINTSCREEN_WITH_LODEPNG "Link to lodepng if available" ON)
+# M2.11 offline tests: standalone planner/GCPA validation exe. Never part
+# of the shipped DLL and never deployed to MO2.
+option(PRINTSCREEN_BUILD_TESTS "Build the offline GCPA test executables" OFF)
 
 # -------------------------
 # Language / compiler flags
@@ -291,6 +294,18 @@ set_target_properties(${PLUGIN_TARGET} PROPERTIES
   OUTPUT_NAME "${PLUGIN_TARGET}"
   PREFIX ""
 )
+
+# -------------------------
+# Offline GCPA tests (M2.11): engine-free planner validation exe
+# -------------------------
+if(PRINTSCREEN_BUILD_TESTS)
+  add_executable(gcpa_planner_tests "${PROJ_ROOT}/tests/gcpa_planner_tests.cpp"
+                 "${CMAKE_CURRENT_LIST_DIR}/Panorama/PanoramaScanPlanner.cpp")
+  target_include_directories(gcpa_planner_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+  target_compile_features(gcpa_planner_tests PRIVATE cxx_std_20)
+  set_target_properties(gcpa_planner_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
 
 # Place runtime outputs into build/bin for easy discovery
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
