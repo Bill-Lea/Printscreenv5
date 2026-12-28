@@ -932,8 +932,11 @@ bool PanoramaCapture::Start(const Config& a_cfg, CancellationToken::Ptr a_token)
                     if (predictedCoverageOk || recoveryAttempts >= maxRecovery)
                         break;
                     // Recovery requires the preserved scene state: the same
-                    // freeze session as the original sweep (M2.8).
-                    if (cfg.freezeSimulation && !PanoramaFreeze::IsFrozen()) {
+                    // freeze session as the original sweep (M2.8). Without an
+                    // observably-held freeze the scene is live — recovery
+                    // captures could not be combined with the original set
+                    // without mixing scene states, so they are refused.
+                    if (!cfg.freezeSimulation || !PanoramaFreeze::IsFrozen()) {
                         recoveryRefusal = "SCENE_STATE_LOST";
                         break;
                     }
