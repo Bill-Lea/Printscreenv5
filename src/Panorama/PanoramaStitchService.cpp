@@ -5,8 +5,6 @@
 #include "Panorama/PanoramaGPUStitcher.h"
 #include "Panorama/PanoramaImageWriter.h"
 #include "Panorama/PanoramaStitchShared.h"
-#include "Panorama/EdgeFill/PanoramaEdgeFill.h"
-#include "Panorama/EdgeFill/PanoramaEdgeFillRegions.h"
 #include "stringutils.h"
 
 #include <algorithm>
@@ -88,6 +86,7 @@ namespace
         double        quat[4]{};
         bool          showMenusKnown = false;
         bool          showMenus = false;
+        bool          simulationFrozen = false;   // missing in the frame file = not verified
     };
 
     struct PlanInfo
@@ -238,6 +237,8 @@ namespace
             a_out.showMenusKnown = true;
             a_out.showMenus = sm->get<bool>();
         }
+        const auto sf = j.find("simulationFrozen");
+        a_out.simulationFrozen = sf != j.end() && sf->is_boolean() && sf->get<bool>();
         return true;
     }
 
@@ -271,9 +272,12 @@ namespace
     bool WriteWholeImage(const fs::path& a_path, const std::uint8_t* a_px, std::uint32_t a_w,
                          std::uint32_t a_h, PanoramaImageWriter::Format a_fmt, std::string& a_err,
                          PanoramaImageWriter::Container a_container = PanoramaImageWriter::Container::Png,
-                         float a_quality = 0.95f)
+                         float a_quality = 0.95f, bool a_sphereTag = false,
+                         std::string* a_tagErr = nullptr)
     {
         PanoramaImageWriter wr;
+        if (a_sphereTag)
+            wr.RequestSphereTag();
         const bool gray = a_fmt == PanoramaImageWriter::Format::Gray8;
         if (!wr.Open(a_path.wstring(), a_w, a_h, gray ? PanoramaImageWriter::Container::Png : a_container,
                      gray, a_quality, a_err))
@@ -285,7 +289,10 @@ namespace
             if (!wr.WriteRows(a_px + stride * y, rows, static_cast<std::uint32_t>(stride), a_err))
                 return false;
         }
-        return wr.Commit(a_err);
+        const bool ok = wr.Commit(a_err);
+        if (a_tagErr)
+            *a_tagErr = wr.SphereTagError();
+        return ok;
     }
 
     std::uint64_t AvailablePhysicalBytes()
@@ -320,8 +327,12 @@ namespace
     class Classifier
     {
     public:
-        Classifier(const PanoramaShared::Domain& a_dom, double a_reachLatDeg)
-            : m_dom(a_dom), m_reach(a_reachLatDeg) {}
+        // a_expectedH/V: the angular box the frames were validated to cover.
+        // Gaps outside it are expected (M3: only when the domain was widened
+        // to the realized sweep — now the usual case when it differs).
+        Classifier(const PanoramaShared::Domain& a_dom, double a_reachLatDeg,
+                   double a_expectedH, double a_expectedV)
+            : m_dom(a_dom), m_reach(a_reachLatDeg), m_expH(a_expectedH), m_expV(a_expectedV) {}
 
         void Band(std::uint32_t a_y0, std::uint32_t a_rows, const std::uint8_t* a_cov,
                   CoverageStats& a_s) const
@@ -348,8 +359,8 @@ namespace
                     while (lonRel < -180.0) lonRel += 360.0;
                     const double latRel = lat - m_dom.centerPitchDeg;
                     const bool outside =
-                        (m_dom.hCov < 359.99 && std::abs(lonRel) > m_dom.hCov * 0.5 + 0.05) ||
-                        std::abs(latRel) > m_dom.vCov * 0.5 + 0.05;
+                        (m_expH < 359.99 && std::abs(lonRel) > m_expH * 0.5 + 0.05) ||
+                        std::abs(latRel) > m_expV * 0.5 + 0.05;
                     if (outside)
                         ++a_s.expectedFootprint;
                     else if (std::abs(lat) > m_reach)
@@ -363,6 +374,7 @@ namespace
     private:
         PanoramaShared::Domain m_dom;
         double                 m_reach;
+        double                 m_expH, m_expV;
     };
 
     // ---------------------------------------------------------------
@@ -509,12 +521,19 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 const double reqH = plan.hCov, reqV = plan.vCov;
                 const double reachH = 2.0 * plan.realizedYawHalfSpanDeg + plan.hfov;
                 const double reachV = 2.0 * plan.realizedPitchHalfSpanDeg + plan.vfov;
-                // Rectilinear needs < 180 on both axes (spec §5); cap the
-                // candidate so a widened domain stays representable.
-                const double capH = (opt.projection == 2 || (opt.projection < 0 && plan.projection == 2))
-                                    ? 179.9 : 360.0;
-                const double capV = (opt.projection == 2 || (opt.projection < 0 && plan.projection == 2))
-                                    ? 179.9 : 180.0;
+                // Tangent-plane axes (rectilinear: both, cylindrical:
+                // vertical) need < 180 (spec §5), and a few extra degrees
+                // there can take over the image. Allow at most 25% more
+                // tangent extent; it always stays below 180.
+                const int wproj = opt.projection >= 0 ? opt.projection : plan.projection;
+                auto tanCap = [](double a_cov) {
+                    return 2.0 * std::atan(1.25 * std::tan(a_cov * 0.5 * PanoramaShared::kD2R)) /
+                           PanoramaShared::kD2R;
+                };
+                const bool tanH = wproj == 2 && reqH < 180.0;
+                const bool tanV = (wproj == 1 || wproj == 2) && reqV < 180.0;
+                const double capH = tanH ? tanCap(reqH) : 360.0;
+                const double capV = tanV ? tanCap(reqV) : 180.0;
                 double widenedH = std::min(capH, std::max(reqH, reachH));
                 double widenedV = std::min(capV, std::max(reqV, reachV));
                 if (widenedH > reqH + 1e-9 || widenedV > reqV + 1e-9) {
@@ -542,6 +561,15 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                             widenedV = std::max(reqV, widenedV - (reachV - reqV) * 0.1);
                         if (widenedH <= reqH + 1e-9 && widenedV <= reqV + 1e-9)
                             break;
+                    }
+                    // The widening must not push the image past the size limit
+                    // checked below; keep the requested coverage instead.
+                    const auto widenedProj = static_cast<PanoramaShared::Projection>(
+                        wproj >= 0 && wproj <= 2 ? wproj : 0);
+                    if (PanoramaShared::DeriveOutputHeight(widenedProj, widenedH, widenedV,
+                                                           opt.outputWidth ? opt.outputWidth : 8192u) > 65535u) {
+                        widenedH = reqH;
+                        widenedV = reqV;
                     }
                     if (widenedH > reqH + 1e-9 || widenedV > reqV + 1e-9) {
                         report["requestedCoverage"] = { { "horizontalCoverageDeg", reqH },
@@ -590,14 +618,51 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             }
             dom.width = opt.outputWidth ? opt.outputWidth : 8192u;
             dom.height = PanoramaShared::DeriveOutputHeight(dom.projection, dom.hCov, dom.vCov, dom.width);
+
+            // Memory inputs (spec 18), needed here to choose the edge-fill domain.
+            std::uint64_t srcBytes = 0, maxFrame = 0;
+            for (const auto& m : metas) {
+                const std::uint64_t px = static_cast<std::uint64_t>(m.w) * m.h;
+                srcBytes += px * 4;
+                maxFrame = std::max(maxFrame, px);
+            }
+            srcBytes += maxFrame * (4 + 1 + 1);   // decode temp + overlay mask + id map
+            const std::uint64_t avail = AvailablePhysicalBytes();
+            std::uint64_t limit = static_cast<std::uint64_t>(opt.memoryLimitMB) * 1024ull * 1024ull;
+            if (limit == 0) {
+                limit = avail ? static_cast<std::uint64_t>(avail * 0.6) : (4ull << 30);
+                limit = std::clamp<std::uint64_t>(limit, 1ull << 30, 16ull << 30);
+            }
+            auto wholePeakFor = [&](std::uint32_t a_w, std::uint32_t a_h) {
+                const std::uint64_t px = static_cast<std::uint64_t>(a_w) * a_h;
+                const std::uint64_t band = static_cast<std::uint64_t>(a_w) * kBandRows * 5 * 2;
+                return std::max<std::uint64_t>(srcBytes + px * 5 + band, px * 6 + (64ull << 20));
+            };
+
+            auto reportDomain = [&]() {
+                report["domain"] = { { "horizontalCoverageDeg", dom.hCov },
+                                     { "verticalCoverageDeg", dom.vCov },
+                                     { "yawCenterDeg", dom.yawCenterDeg },
+                                     { "centerPitchDeg", dom.centerPitchDeg } };
+                report["width"] = dom.width;
+                report["height"] = dom.height;
+            };
             if (dom.height == 0 || dom.width > 65535 || dom.height > 65535) {
                 finish(false, "INVALID_OUTPUT_SIZE");
                 return;
             }
-            const std::uint32_t W = dom.width, H = dom.height;
-            const std::uint64_t outPx = static_cast<std::uint64_t>(W) * H;
-            report["width"] = W;
-            report["height"] = H;
+            std::uint32_t W = dom.width, H = dom.height;
+            // Only a complete sphere is tagged as a 360 photo; viewers would
+            // wrap anything narrower around the viewer with black gaps.
+            auto isSphere = [&]() {
+                return PanoramaImageWriter::CanTagSphere(container) &&
+                       dom.projection == PanoramaShared::Projection::Equirectangular &&
+                       dom.hCov >= 359.99 && dom.vCov >= 179.99;
+            };
+            bool sphereTag = isSphere();
+            std::string sphereTagErr;
+            std::uint64_t outPx = static_cast<std::uint64_t>(W) * H;
+            reportDomain();
             report["frames"] = metas.size();
 
             // ---- §17 resolution: output vs source angular density ----
@@ -620,44 +685,12 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             }
 
             // ================= 2. Memory estimate (§18) =================
-            std::uint64_t srcBytes = 0, maxFrame = 0;
-            for (const auto& m : metas) {
-                const std::uint64_t px = static_cast<std::uint64_t>(m.w) * m.h;
-                srcBytes += px * 4;
-                maxFrame = std::max(maxFrame, px);
-            }
-            srcBytes += maxFrame * (4 + 1 + 1);   // decode temp + overlay mask + id map
+            // Whole in-memory mode when it fits (coverage validation needs the
+            // complete stitched image + coverage mask); streamed otherwise.
             const std::uint64_t bandBytes = static_cast<std::uint64_t>(W) * kBandRows * 5 * 2;
-            const std::uint64_t wholeBytes = outPx * 5;       // BGRA + coverage
-            const std::uint64_t fillMaskBytes = outPx;        // EdgeFillMask
-            const std::uint64_t avail = AvailablePhysicalBytes();
-            std::uint64_t limit = static_cast<std::uint64_t>(opt.memoryLimitMB) * 1024ull * 1024ull;
-            if (limit == 0) {
-                limit = avail ? static_cast<std::uint64_t>(avail * 0.6) : (4ull << 30);
-                limit = std::clamp<std::uint64_t>(limit, 1ull << 30, 16ull << 30);
-            }
             const std::uint64_t streamPeak = srcBytes + bandBytes;
-            const std::uint64_t wholePeak = std::max<std::uint64_t>(srcBytes + wholeBytes + bandBytes,
-                                                     wholeBytes + fillMaskBytes + (64ull << 20));
-            const bool fillAvailable = PanoramaEdgeFill::Available();
-            bool wholeMode = false;
-            std::string fillSkipCode, fillSkipText;
-            if (opt.edgeFill) {
-                if (!fillAvailable) {
-                    fillSkipCode = "EDGE_FILL_FAILED";
-                    fillSkipText = "edge fill unavailable: plugin built without OpenCV (spec 2.2)";
-                } else if (wholePeak > limit) {
-                    fillSkipCode = "EDGE_FILL_MEMORY_LIMIT";
-                    fillSkipText = "edge fill needs the whole " + std::to_string(W) + "x" +
-                                   std::to_string(H) + " panorama in memory (~" +
-                                   std::to_string(static_cast<int>(wholePeak / kMiB)) +
-                                   " MiB) which exceeds the limit (" +
-                                   std::to_string(static_cast<int>(limit / kMiB)) +
-                                   " MiB); panorama written unfilled";
-                } else {
-                    wholeMode = true;
-                }
-            }
+            const std::uint64_t wholePeak = wholePeakFor(W, H);
+            const bool wholeMode = wholePeak <= limit;
             report["memory"] = { { "limitMB", limit / kMiB },
                                  { "availablePhysicalMB", avail / kMiB },
                                  { "sourcesMB", srcBytes / kMiB },
@@ -729,7 +762,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             double reach = 90.0;
             if (plan.present && plan.vfov > 0.0)
                 reach = std::min(90.0, plan.maxAbsPitch + plan.vfov * 0.5);
-            const Classifier classifier(dom, reach);
+            const Classifier classifier(dom, reach, dom.hCov, dom.vCov);
             CoverageStats stats;
 
             std::vector<std::uint8_t> wholeBGRA, wholeCov;
@@ -764,6 +797,8 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     return true;
                 }
                 panoWriter = std::make_unique<PanoramaImageWriter>();
+                if (sphereTag)
+                    panoWriter->RequestSphereTag();
                 if (!panoWriter->Open(panoPath.wstring(), W, H, container, false, opt.jpgQuality, sinkErr))
                     return false;
                 return true;
@@ -891,10 +926,11 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     finish(false, "OUTPUT_WRITE_FAILED");
                     return;
                 }
+                sphereTagErr = panoWriter->SphereTagError();
             }
 
             // ================= 5. Coverage report (§14.2.5.1-2) =================
-            {
+            auto reportCoverage = [&]() {
                 json cov;
                 cov["uncoveredPixels"] = stats.uncovered;
                 cov["uncoveredPercent"] = 100.0 * double(stats.uncovered) / double(outPx);
@@ -912,78 +948,17 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                          std::to_string(stats.unexpected) + " uncovered output pixels are not explained "
                          "by the plan; probable cause: " + cov["probableCause"].get<std::string>());
                 }
-                if (wholeMode && stats.uncovered) {
-                    const bool wrap = dom.hCov >= 359.99 &&
-                                      dom.projection != PanoramaShared::Projection::Rectilinear;
-                    auto regs = PanoramaEdgeFill::detail::FindGapRegions(wholeCov.data(), W, H, wrap, 0);
-                    json rj = json::array();
-                    for (std::size_t i = 0; i < regs.size() && i < 32; ++i)
-                        rj.push_back({ regs[i].x0, regs[i].y0, regs[i].x1, regs[i].y1 });
-                    cov["regions"] = rj;
-                    cov["regionCount"] = regs.size();
-                }
                 report["coverage"] = cov;
                 logger::info("PanoramaStitch: uncovered {} px ({:.4f}%), expected {}, unexpected {}",
                              stats.uncovered, 100.0 * double(stats.uncovered) / double(outPx),
                              stats.Expected(), stats.unexpected);
-            }
+            };
+            reportCoverage();
 
-            // ================= 6. Edge fill (§14.2) =================
-            json ef;
-            ef["requested"] = opt.edgeFill;
-            ef["applied"] = false;
-            std::uint64_t filledPx = 0;
-            if (!opt.edgeFill) {
-                ef["success"] = true;   // §14.2.1: not requested, no processing
-            } else if (!wholeMode) {
-                ef["success"] = false;
-                ef["message"] = fillSkipText;
-                warn(fillSkipCode, fillSkipText);
-            } else {
-                const auto tFill = Clock::now();
-                PanoramaEdgeFill::Request rq;
-                rq.domain = dom;
-                rq.fillMode = opt.edgeFillMode;
-                rq.maxUncoveredPercent = opt.edgeFillMaxPercent;
-                const std::uint64_t used0 = wholeBytes + fillMaskBytes;
-                rq.memoryLimitBytes = limit > used0 + (64ull << 20) ? limit - used0 : (64ull << 20);
-                rq.threadBudget = static_cast<int>(threads);
-                rq.isCancelled = isCancelled;
-                rq.progress = [&](const std::string& m) {
-                    SetStatus(m, 80.0);
-                    logger::info("PanoramaStitch: {}", m);
-                };
-                SetStatus("[EdgeFill] starting", 78.0);
-                auto fr = PanoramaEdgeFill::Apply(wholeBGRA, wholeCov, W, H, rq);
-                if (fr.cancelled) { finish(false, "CANCELLED"); return; }
-                ef["success"] = fr.success;
-                ef["applied"] = fr.success && fr.filled;
-                ef["message"] = fr.message;
-                ef["uncoveredPixels"] = fr.uncoveredPixels;
-                ef["uncoveredPercent"] = fr.uncoveredPercent;
-                ef["filledPixels"] = fr.filledPixels;
-                ef["fillRatio"] = fr.fillRatio;
-                ef["polarFilledPixels"] = fr.polarFilledPixels;
-                ef["regionsProcessed"] = fr.regionsProcessed;
-                ef["usedRegionOfInterest"] = fr.usedRegionOfInterest;
-                ef["processingTimeMs"] = fr.processingTimeMs;
-                ef["maxPercent"] = opt.edgeFillMaxPercent;
-                ef["mode"] = opt.edgeFillMode;
-                for (const auto& w : fr.warnings) {
-                    const auto colon = w.find(':');
-                    warn(colon == std::string::npos ? w : w.substr(0, colon), w);
-                }
-                if (fr.success && fr.filled) {
-                    filledPx = fr.filledPixels;
-                    logger::info("PanoramaStitch: [EdgeFill] applied: {} px", fr.filledPixels);
-                } else if (fr.success) {
-                    logger::info("PanoramaStitch: [EdgeFill] {}", fr.message);
-                } else {
-                    logger::warn("PanoramaStitch: [EdgeFill] Failed: {}", fr.message);
-                }
-                report["timings"]["edgeFillMs"] = MsSince(tFill);
-            }
-            report["edgeFill"] = ef;
+            // ================= 6. Coverage validation (M2: no synthetic fill) =================
+            // EdgeFill was removed (M2.2): every exported pixel must come from
+            // captured imagery. Any uncovered pixel is reported below (stage 8)
+            // as an explicit incomplete-coverage failure. No fill stage exists.
 
             // ================= 7. Encode (whole mode) =================
             if (wholeMode) {
@@ -991,16 +966,22 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                 std::string werr;
                 if (!WriteWholeImage(panoPath, wholeBGRA.data(), W, H,
                                      PanoramaImageWriter::Format::BGRA32, werr, container,
-                                     opt.jpgQuality)) {
+                                     opt.jpgQuality, sphereTag, &sphereTagErr)) {
                     report["writeError"] = werr;
                     finish(false, "OUTPUT_WRITE_FAILED");
                     return;
                 }
             }
             report["timings"]["encodeMs"] = MsSince(tEnc);
+            if (!sphereTagErr.empty())
+                warn("SPHERE_TAG_FAILED",
+                     "the panorama was saved, but without the 360 photo tag: " + sphereTagErr);
 
-            // ================= 8. Coverage verdict (§14.2.5.5) =================
-            const std::uint64_t remaining = stats.uncovered > filledPx ? stats.uncovered - filledPx : 0;
+            // ================= 8. Coverage verdict (M2.7 seed, §14.2.5.5) =================
+            // No synthetic fill exists anymore: every uncovered pixel is a
+            // validation failure. (M2.7 GCPA will add targeted recovery
+            // captures; until then this is a hard failure.)
+            const std::uint64_t remaining = stats.uncovered;
             report["remainingUncoveredPixels"] = remaining;
             report["imageType"] = util::wstring_to_utf8(std::wstring(PanoramaImageWriter::Extension(container) + 1));
             report["imagePath"] = U8(panoPath);
@@ -1033,9 +1014,12 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                       "longitude relative to the panorama centre (0 = image centre = the camera "
                       "heading when the capture started); centerYawDegrees is that heading in world "
                       "yaw, clockwise; latitude up-positive" },
+                    { "sphereTagEmbedded", sphereTag && sphereTagErr.empty() },
                     { "alphaMeansCoverage", PanoramaImageWriter::HasAlpha(container) }
                 };
                 const FrameMeta& f0 = metas.front();
+                const bool allFrozen = std::all_of(metas.begin(), metas.end(),
+                    [](const FrameMeta& fm) { return fm.simulationFrozen; });
                 json cap = {
                     { "sourceImageCount", metas.size() },
                     { "sourceWidth", f0.w }, { "sourceHeight", f0.h },
@@ -1043,7 +1027,7 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "effectiveHorizontalFOV", f0.hfovDeg > 0 ? f0.hfovDeg : plan.hfov },
                     { "effectiveVerticalFOV", f0.vfovDeg > 0 ? f0.vfovDeg : plan.vfov },
                     { "minimumOverlap", plan.minOverlap },
-                    { "simulationFrozen", true },
+                    { "simulationFrozen", allFrozen },
                     { "fixedOpticalCenter", true }
                 };
                 if (f0.hasPose)
@@ -1071,22 +1055,12 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
                     { "remainingUncoveredPixelCount", remaining },
                     { "durationsMs", report.value("timings", json::object()) }
                 };
-                static const char* kModes[] = { "NONE", "SEAMLESS_ONLY", "INPAINT_ONLY", "HYBRID", "PATCHMATCH" };
-                json e = report.value("edgeFill", json::object());
-                const int mode = std::clamp(opt.edgeFillMode, 0, 4);
-                m["edgeFill"] = {
-                    { "requested", opt.edgeFill },
-                    { "applied", e.value("applied", false) },
-                    { "success", e.value("success", true) },
-                    { "mode", kModes[mode] },
-                    { "fillRatioPercent", e.value("fillRatio", 0.0) },
-                    { "synthesizedPixelCount", e.value("filledPixels", 0ull) },
-                    { "maxPercent", opt.edgeFillMaxPercent },
-                    { "message", e.value("message", std::string()) },
-                    { "processingTimeMs", e.value("processingTimeMs", 0.0) },
-                    { "note", e.value("applied", false)
-                                  ? "part of this image is SYNTHESIZED by content-aware fill (synthesizedPixelCount pixels)"
-                                  : "all pixels are captured (none synthesized)" }
+                (void)kModes;   // removed subsystem; keep the symbol table out
+                m["coverage"] = {
+                    { "method", "overscan" },
+                    { "syntheticFillUsed", false },
+                    { "validationPassed", remaining == 0 },
+                    { "uncoveredPixelCount", remaining }
                 };
                 json codes = json::array();
                 for (const auto& w : warnings)
@@ -1100,19 +1074,15 @@ bool PanoramaStitchService::Start(const std::wstring& a_basePath, const Options&
             if (remaining > 0) {
                 const std::string text = std::to_string(remaining) +
                     " output pixels remain uncovered (written with alpha 0)";
-                if (stats.unexpected > 0 && !opt.edgeFill) {
-                    report["coverageVerdict"] = "incomplete (unexpected gaps)";
-                    warn("INCOMPLETE_COVERAGE", text);
-                    writeMetadata();
-                    finish(false, "INCOMPLETE_COVERAGE");
-                    return;
-                }
-                report["coverageVerdict"] = stats.unexpected > 0 ? "incomplete (edge fill did not close all gaps)"
-                                                                 : "incomplete (expected gaps only)";
+                report["coverageVerdict"] = stats.unexpected > 0
+                    ? "incomplete (unexpected gaps)"
+                    : "incomplete (gaps at the coverage boundary)";
                 warn("INCOMPLETE_COVERAGE", text);
-            } else {
-                report["coverageVerdict"] = filledPx ? "complete (with edge fill)" : "complete";
+                writeMetadata();
+                finish(false, "INCOMPLETE_COVERAGE");
+                return;
             }
+            report["coverageVerdict"] = "complete";
             writeMetadata();
             finish(true, "");
         } catch (const std::bad_alloc&) {

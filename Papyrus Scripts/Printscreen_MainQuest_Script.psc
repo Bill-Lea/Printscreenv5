@@ -69,8 +69,11 @@ Int    Property PanoramaOutputWidth  = 8192  Auto   ; 2048/4096/8192/16384/32768
 Int    Property PanoramaPreset       = 1     Auto   ; MCM preset index (5 = custom)
 String Property PanoramaImageType    = "PNG" Auto   ; PNG, JPG, TIF, BMP
 Bool   Property PanoramaKeepSources  = False Auto
+; DEPRECATED (M2.2): content-aware edge fill was removed. The property is
+; kept only so old PrintScreen.json files load; the value is never used.
 Bool   Property PanoramaEdgeFill     = False Auto
-Bool   Property PanoramaFreezeSim   = True  Auto   ; M1: freeze simulation during capture (§4.5); M2.4: default True for new installs (persisted JSON setting wins)
+; The world is always frozen during a panorama (see StartPanorama). It is not a
+; setting: a saved "PanoramaFreezeSim" value in an old PrintScreen.json is ignored.
 Int    Property Key_TakePanorama     = -1    Auto   ; unbound by default
 
 
@@ -219,7 +222,6 @@ Function WriteJson()
     Printscreen_JSON_script.SetStringValue(jsonFilename, "PanoramaImageType", PanoramaImageType)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaKeepSources", PanoramaKeepSources as int)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaEdgeFill", PanoramaEdgeFill as int)
-    Printscreen_JSON_script.SetIntValue(jsonFilename, "PanoramaFreezeSim", PanoramaFreezeSim as int)
     Printscreen_JSON_script.SetIntValue(jsonFilename, "Key_TakePanorama", Key_TakePanorama)
 
     Printscreen_JSON_script.Save(jsonFilename)
@@ -270,6 +272,31 @@ Function ReadJson()
     ReadPanoramaJson()
 
     Debug.Notification("PrintScreen: Config loaded from JSON ") 
+EndFunction
+
+; Re-reads the settings file on request (MCM "Reload settings file"). OnInit
+; is the only automatic reader and runs once per playthrough, so without this
+; hand edits never reach an existing save. Changes nothing and returns false
+; when the file is missing, unreadable or incomplete.
+bool Function ReloadSettingsFile()
+    if (!Printscreen_JSON_script.JsonExists(jsonFilename) || !Printscreen_JSON_script.IsGood(jsonFilename))
+        return false
+    endif
+    if (!jsonComplete())
+        return false
+    endif
+    ; Release the old hotkeys first: ReadJson may change both.
+    UnregisterForKey(Key_TakePhoto)
+    if (Key_TakePanorama > 0)
+        UnregisterForKey(Key_TakePanorama)
+    endif
+    ReadJson()
+    ValidateAll()
+    RegisterForKey(Key_TakePhoto)
+    if (Key_TakePanorama > 0)
+        RegisterForKey(Key_TakePanorama)
+    endif
+    return true
 EndFunction
 
  bool Function CheckJson()
@@ -657,10 +684,6 @@ Function ReadPanoramaJson()
     if (i >= 0)
         PanoramaEdgeFill = i as bool
     endif
-    i = Printscreen_JSON_script.GetIntValue(jsonFilename, "PanoramaFreezeSim", -1)
-    if (i >= 0)
-        PanoramaFreezeSim = i as bool
-    endif
     i = Printscreen_JSON_script.GetIntValue(jsonFilename, "Key_TakePanorama", -2)
     if (i >= -1)
         Key_TakePanorama = i
@@ -992,7 +1015,10 @@ bool Function StartPanorama()
         Debug.Notification("Invalid screenshot path!")
         return false
     endif
-    String r = Printscreen_Formula_script.TakePanorama(Path, PanoramaImageType, JPG_Compression, PanoramaHorizontal, PanoramaVertical, PanoramaFOV, PanoramaOverlap, PanoramaProjection, PanoramaOutputWidth, PanoramaKeepSources, PanoramaEdgeFill, PanoramaFreezeSim)
+    ; Last argument = FreezeSimulation: always True, the frames are taken one after another
+    ; EdgeFill argument is DEPRECATED (M2.2): the fill was removed; the native
+    ; side accepts and ignores it (kept for positional-signature compatibility).
+    String r = Printscreen_Formula_script.TakePanorama(Path, PanoramaImageType, JPG_Compression, PanoramaHorizontal, PanoramaVertical, PanoramaFOV, PanoramaOverlap, PanoramaProjection, PanoramaOutputWidth, PanoramaKeepSources, False, True)
     if (StringUtil.Find(r, "Started:") == 0)
         _PanoramaSeq = StringUtil.Substring(r, 8) as int
         Debug.Notification("Panorama started - keep still until the camera stops")

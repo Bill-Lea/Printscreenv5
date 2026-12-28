@@ -9,7 +9,7 @@
 // One TakePanorama request = one background run:
 //
 //   Validating -> Capturing (camera + UI owned, §12)
-//              -> Stitching / EdgeFilling / Encoding (§13-§18)
+//              -> Stitching / Encoding (§13-§18; M2.2: edge fill removed)
 //              -> Completed | Failed | Cancelled
 //
 // Output naming (no overwrites, matches the screenshot pattern
@@ -46,9 +46,13 @@ public:
         int          projection      = 0;      // 0 equirect, 1 cylindrical, 2 rectilinear
         int          outputWidth     = 8192;
         bool         keepSourceImages = false;
+        // Deprecated (M2.2): edge fill was removed from the pipeline.
+        // Kept for Papyrus-signature compatibility; the value is ignored
+        // and never invokes any completion algorithm.
         bool         edgeFill        = false;
-        // M1 (spec §4.5): attempt to freeze the simulation during capture.
-        bool         freezeSimulation = false;
+        // M1 (spec §4.5): freeze the simulation during capture. The mod
+        // always asks for it.
+        bool         freezeSimulation = true;
     };
 
     enum Status : int

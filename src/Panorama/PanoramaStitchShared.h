@@ -4,7 +4,7 @@
 // reference stitcher (§15) and the D3D11 compute stitcher (§16),
 // so both backends stay consistent (§27 CPU/GPU consistency).
 //
-// Engine-free, std-only. No RE:: includes, no OpenCV (§2.2).
+// Engine-free, std-only. No RE:: includes, no external image libraries.
 //
 // Memory model (§18):
 //   Source frames are NOT expanded to linear doubles any more.

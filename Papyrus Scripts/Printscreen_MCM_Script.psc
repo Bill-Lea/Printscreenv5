@@ -12,6 +12,7 @@ int Property ImageTypeID auto
 int Property RemoveMenuID auto
 int Property KeyCodeID auto
 int Property UseJsonFileID auto
+int oidReloadJson       ; "Reload settings file" button
 
 int Property JPG_CompressionID auto
 int Property Compression_ID auto
@@ -44,9 +45,7 @@ int oidPanoOverlap
 int oidPanoProjection
 int oidPanoWidth
 int oidPanoType
-int oidPanoEdgeFill
 int oidPanoKeep
-int oidPanoFreeze
 int oidPanoKey
 int oidPanoCancel
 
@@ -444,6 +443,7 @@ Event OnPageReset(string pagename)
         KeyCodeID = AddKeyMapOption("Select Take Photo Key", MainQuest.Key_TakePhoto, 0)
         AddEmptyOption()
         UseJsonFileID = AddToggleOption("Save/Restore Configuration", MainQuest.UseJsonFile)
+        oidReloadJson = AddTextOption("Reload settings file", "Reload")
 
         ; --- Format-specific widgets (left column) ---
         SetCursorPosition(3)
@@ -593,9 +593,7 @@ Event OnPageReset(string pagename)
 
         SetCursorPosition(1)
         AddHeaderOption("Options")
-        oidPanoEdgeFill = AddToggleOption("Edge fill (content-aware)", MainQuest.PanoramaEdgeFill, editFlag)
         oidPanoKeep = AddToggleOption("Keep source images", MainQuest.PanoramaKeepSources, editFlag)
-        oidPanoFreeze = AddToggleOption("Freeze simulation (NPCs/physics)", MainQuest.PanoramaFreezeSim, editFlag)
         oidPanoKey = AddKeyMapOption("Take Panorama Key", MainQuest.Key_TakePanorama, OPTION_FLAG_WITH_UNMAP)
         AddEmptyOption()
         AddHeaderOption("Status")
@@ -612,6 +610,7 @@ Event OnPageReset(string pagename)
         AddEmptyOption()
         AddTextOption("Saved as", "Panorama_<date>_<time>", OPTION_FLAG_DISABLED)
         AddTextOption("HUD and menus", "Always hidden", OPTION_FLAG_DISABLED)
+        AddTextOption("NPCs and physics", "Always frozen", OPTION_FLAG_DISABLED)
     endif
 EndEvent
 
@@ -628,11 +627,17 @@ Event OnOptionHighlight(int option)
     elseif (option == KeyCodeID)
         SetInfoText("Select an unused key to take photo")
     elseif (option == PathID)
-        SetInfoText("Enter path string\nMust be absolute and contain no illegal characters")
+        if (StringUtil.GetLength(MainQuest.Path) > 30)
+            SetInfoText("Long path: edit \"path\" in SKSE/Plugins/StorageUtilData/PrintScreen.json, then select Reload settings file")
+        else
+            SetInfoText("Enter path string\nMust be absolute and contain no illegal characters")
+        endif
     elseif (option == JPG_CompressionID)
         SetInfoText("Quality factor for JPG: 0 (lowest) to 100 (highest)")
     elseif (option == UseJsonFileID)
         SetInfoText("Enable configuration save/restore via JSON file")
+    elseif (option == oidReloadJson)
+        SetInfoText("Read PrintScreen.json again and use its settings in this save. Do this after editing the file by hand.")
     elseif (option == DDS_ModeID)
         SetInfoText("Select DDS mode\nBC6h and BC7 variants take several minutes to process")
     elseif (option == DurationID)
@@ -670,7 +675,7 @@ Event OnOptionHighlight(int option)
     elseif (option == oidPanoPreset)
         SetInfoText("Coverage presets (spec 5.1). Full spherical is 360 x 180 and gives a 2:1 equirectangular image. Changing a slider switches to Custom.")
     elseif (option == oidPanoH)
-        SetInfoText("Horizontal angle to cover, starting from where the camera faces now and sweeping right. 360 = a full turn.")
+        SetInfoText("Horizontal angle to cover, centred on where the camera faces when you press the key. 360 = a full turn.")
     elseif (option == oidPanoV)
         SetInfoText("Vertical angle to cover, centred on the horizon. 180 = straight up to straight down (equirectangular only).")
     elseif (option == oidPanoOverlap)
@@ -681,12 +686,8 @@ Event OnOptionHighlight(int option)
         SetInfoText("Output width. The height follows from the coverage. Wider than the captured detail adds pixels but no detail (the stitch report warns about it). Density rule of thumb: source px/deg is roughly width x 0.55 / horizontal degrees, so 8192 at 360 deg is only ~12.5 px/deg - increase width for wider coverage to keep detail.")
     elseif (option == oidPanoType)
         SetInfoText("PNG and TIF keep transparency for any uncovered areas. JPG and BMP have no transparency: uncovered areas become black.")
-    elseif (option == oidPanoEdgeFill)
-        SetInfoText("Fills small uncovered gaps with content-aware PatchMatch (at most 5% of the image). Filled pixels are counted in the panorama's .json file. Off = gaps stay transparent.")
     elseif (option == oidPanoKeep)
         SetInfoText("Keep the captured source frames (Source folder) after a successful panorama. Off = they are deleted to save space.")
-    elseif (option == oidPanoFreeze)
-        SetInfoText("Attempt to freeze the world simulation (NPCs, physics) during the capture, like console tfc with frozen time. Does not remove TAA/exposure effects. The run writes a FreezeDiag.json report with the measured outcome.")
     elseif (option == oidPanoKey)
         SetInfoText("Press to take a panorama with these settings; press again while it runs to cancel. Keep still until the camera stops moving.")
     elseif (option == oidPanoCancel)
@@ -722,15 +723,16 @@ Event OnOptionSelect(int option)
     elseif (option == UseJsonFileID)
         MainQuest.UseJsonFile = !MainQuest.UseJsonFile
         SetToggleOptionValue(option, MainQuest.UseJsonFile, false)
-    elseif (option == oidPanoEdgeFill)
-        MainQuest.PanoramaEdgeFill = !MainQuest.PanoramaEdgeFill
-        SetToggleOptionValue(option, MainQuest.PanoramaEdgeFill, false)
+    elseif (option == oidReloadJson)
+        if (MainQuest.ReloadSettingsFile())
+            ForcePageReset()
+            ShowMessage("Settings loaded from PrintScreen.json.", false)
+        else
+            ShowMessage("PrintScreen.json is missing, damaged, or incomplete. Nothing was changed.", false)
+        endif
     elseif (option == oidPanoKeep)
         MainQuest.PanoramaKeepSources = !MainQuest.PanoramaKeepSources
         SetToggleOptionValue(option, MainQuest.PanoramaKeepSources, false)
-    elseif (option == oidPanoFreeze)
-        MainQuest.PanoramaFreezeSim = !MainQuest.PanoramaFreezeSim
-        SetToggleOptionValue(option, MainQuest.PanoramaFreezeSim, false)
     elseif (option == oidPanoCancel)
         Printscreen_Formula_script.CancelPanorama()
         Debug.Notification("Cancelling panorama...")

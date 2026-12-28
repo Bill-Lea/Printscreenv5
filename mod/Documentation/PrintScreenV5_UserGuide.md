@@ -1,6 +1,6 @@
 ﻿# PrintScreen V5 User Guide
 
-Version 5.5.0
+Version 5.5.1
 Author: William G Lea
 For Skyrim Special Edition and Anniversary Edition (SKSE64 plugin)
 Windows 10 or 11
@@ -35,8 +35,10 @@ It also has a less nice consequence, which is covered under "Things to know" bel
 
 ## Requirements
 
-- Skyrim Special Edition 1.5.39 or later. Every Anniversary Edition build is fine. Skyrim VR is not supported.
+- Skyrim Special Edition 1.5.39 or later. Anniversary Edition (1.6) builds work as long as SKSE64 and Address Library support them. Skyrim VR is not supported.
 - [SKSE64](https://skse.silverlock.org/) for your game version.
+- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444), the file that matches your game version. The plugin uses it to find game functions and won't load without it.
+- The Microsoft Visual C++ 2015-2022 Redistributable (x64). Most modded setups already have it.
 - [SkyUI](https://www.nexusmods.com/skyrimspecialedition/mods/12604), for the settings menu. The plugin will capture without it, but then the only way to change settings is to edit the settings file by hand.
 - Windows 10 or 11.
 
@@ -64,11 +66,15 @@ Enable the ESP and start the game through SKSE.
 
 The settings file in the archive holds plain defaults: screenshots go to `C:/Pictures` as PNG, and the hotkey is Backspace. Open the MCM, set **Path** to where you want your screenshots, and pick a key you like. Both are saved when you close the menu.
 
+### Updating from an earlier version
+
+Install the whole archive over the old one. The DLL and the scripts change together, so don't mix versions. If your mod manager asks about `PrintScreen.json`, keep your own copy to keep your settings. Panorama settings that aren't in it yet start at their defaults.
+
 ---
 
 ## Quick start
 
-1. Launch through SKSE. You'll see "PrintScreen 5.5.0 initialized" the first time, and "PrintScreen 5.5.0 re-initialized" on every later load. The number is read from the plugin, so it always matches the DLL you have installed.
+1. Launch through SKSE. You'll see "PrintScreen 5.5.1 initialized" the first time, and "PrintScreen 5.5.1 re-initialized" on every later load. The number is read from the plugin, so it always matches the DLL you have installed.
 2. Open the MCM (Escape, then Mod Configuration) and find PrintScreen.
 3. On the Settings page, set **Path**. It has to be a full path such as `D:/Skyrim/Shots`, not a relative one. The folder is created if it doesn't exist.
 4. Set **Select Take Photo Key** to a key nothing else uses.
@@ -99,9 +105,9 @@ Panoramas have their own key, set on the MCM's Panorama page. It's unbound on a 
 
 1. Stand where you want the panorama taken from and face the middle of the view you want. The panorama is centred on the direction the camera faces when you press the key.
 2. Press the Take Panorama key. You get "Panorama started - keep still until the camera stops".
-3. Let go of the controls. The plugin hides the HUD, takes over the camera, and turns it in steps across the area you chose, grabbing a frame at each stop. The camera turns around a fixed point and doesn't move, so nothing you do to your character shows up in the frames. Moving characters and weather can still change between frames.
+3. Let go of the controls. The plugin hides the HUD, takes over the camera, and turns it in steps across the area you chose, grabbing a frame at each stop. The camera turns around a fixed point and doesn't move, so nothing you do to your character shows up in the frames. The world is frozen while the frames are taken, so followers, other characters, and physics objects stay put. Weather, water, and some visual effects can still change a little between frames.
 4. When the camera stops, control comes back and the HUD returns. Stitching then carries on in the background, and you can keep playing.
-5. When the file is written you get "Panorama saved: ..." with the file name. If something needed a compromise, the message ends with "(with warnings - see the .json)".
+5. When the file is written you get "Panorama saved: ..." with the file name. If there is anything to note about the run, the message ends with "(with warnings - see the .json)". Troubleshooting explains the common ones.
 
 Press the panorama key again while one is running to cancel it, or use **Cancel running panorama** on the Panorama page. A cancelled panorama leaves no files behind unless **Keep source images** is on.
 
@@ -124,7 +130,7 @@ Three pages: Settings, Video Settings, and Panorama. The blank landing page show
 
 ### Settings page
 
-**Path**. Where captures are written. If the path is longer than 30 characters the text box is disabled and the menu tells you to edit the settings file instead. The MCM's input widget is awkward for long strings, that's all.
+**Path**. Where captures are written. If the path is longer than 30 characters the text box is disabled and the menu tells you to edit the settings file instead. The MCM's input widget is awkward for long strings, that's all. Change `path` in the file, save it, then come back here and select **Reload settings file**.
 
 **Select Image File Type**. PNG, APNG, BMP, TIF, JPG, GIF, AGIF, DDS, or H264. Picking a type enables the options that apply to it and greys out the rest. H264 is configured on the second page.
 
@@ -132,16 +138,18 @@ Three pages: Settings, Video Settings, and Panorama. The blank landing page show
 
 **Select Take Photo Key**. Click it and press a key. Keys already used by a game control are refused.
 
-**Save/Restore Configuration**. On by default. When on, your settings are written to the settings file whenever you close the MCM and read back on game start. Turn it off only if you want every session to start from defaults.
+**Save/Restore Configuration**. On by default. When on, your settings are written to the settings file whenever you close the MCM, and a new playthrough starts with them. Your save game also remembers the settings, and loading a save uses the save's own copy. Turn it off if you don't want changes made in this playthrough written to the file.
+
+**Reload settings file**. Reads the settings file again and uses its values in this save. Select it after editing the file by hand. If the file is missing, damaged, or incomplete, nothing changes and a message says so.
 
 The rest of the page is format-specific:
 
 | Option | Applies to | Range | Default | Notes |
 |--------|-----------|-------|---------|-------|
-| JPG Compression | JPG | 0 to 100 | 90 | Higher is better quality and a bigger file |
+| JPG Compression | JPG | 0 to 100 | 90 | Higher is better quality and a bigger file. 0 is read back from the settings file as 1 |
 | PNG Compression | PNG | 0 to 9 | 9 | 0 to 2 skip PNG filtering for speed; 3 and up use adaptive filtering, which compresses better. There's no difference between 3 and 9 |
-| Capture Duration | AGIF, APNG | 1 to 30 s | 5 | Anything over 15 is cut to 15 |
-| FPS | AGIF, APNG | 1 to 30 | 15 | Values below 15 are reset to 10 the next time the file is loaded. See "Things to know" |
+| Capture Duration | AGIF, APNG | 1 to 15 s | 5 | |
+| FPS | AGIF, APNG | 1 to 30 | 15 | Lower values make smaller files |
 | Loop Count | AGIF, APNG | 0 to 10 | 0 | 0 loops forever |
 | Delta Mode | AGIF, APNG | 0, 1, 2 | 0 | Explained below |
 | Tif Compression Mode | TIF | UNCOMPRESSED, RLE, LZW, ZIP | UNCOMPRESSED | LZW is a safe choice for lossless, smaller files |
@@ -188,24 +196,23 @@ Coverage:
 - **Horizontal**: 10 to 360 degrees. How far left and right to cover, centred on the way you're facing. 360 is a full turn.
 - **Vertical**: 10 to 180 degrees, centred on the horizon. 180 runs from straight up to straight down.
 - **Minimum overlap**: 10 to 90 percent, default 30. How much neighbouring frames overlap. More overlap means more frames, smoother blending, and a longer capture.
-- **Camera FOV**: always the game's current field of view. It can be overridden only by editing `PanoramaFOV` in the settings file (0 means use the game's value).
+- **Camera FOV**: always the game's current field of view. To shoot with a different one, change the FOV in the game first.
 
 Output:
 
 - **Projection**: Equirectangular (the default), Cylindrical, or Rectilinear.
-  - Equirectangular is what 360 viewers expect. A full spherical capture comes out exactly twice as wide as it is tall. It's the only projection that can reach straight up and down, so a vertical of 180 always uses it.
+  - Equirectangular is what 360 viewers expect. A full spherical capture comes out exactly twice as wide as it is tall. It's the only projection that can reach straight up and down, so a vertical of 180 always uses it. A full spherical PNG or JPG also carries the standard 360 photo tag, so viewers and web sites that support it can open it as a sphere without being told.
   - Cylindrical stretches less near the top and bottom. Vertical must be under 180.
   - Rectilinear keeps straight lines straight, like a very wide normal lens. Both angles must be under 180, and the edges stretch a lot as you approach that.
-- **Width (pixels)**: 2048, 4096, 8192 (default), 16384, or 32768. The height follows from the coverage and projection, and the **Size** line shows the result. Asking for more width than your frames hold detail for just adds pixels; the panorama's `.json` file warns you when that happens.
+- **Width (pixels)**: 2048, 4096, 8192 (default), 16384, or 32768. The height follows from the coverage and projection, and the **Size** line shows what the coverage you asked for works out to. The finished file can be a little taller or shorter, because everything the frames captured cleanly is kept, even where that's slightly more than you asked for. The exact size and coverage are in the panorama's `.json` file. Asking for more width than your frames hold detail for just adds pixels; the panorama's `.json` file warns you when that happens.
 - **File type**: PNG (default), JPG, TIF, or BMP. PNG and TIF keep any areas the frames didn't cover transparent. JPG and BMP can't, so those areas come out black. JPG uses the **JPG Compression** value from the Settings page.
 
 Options:
 
-- **Edge fill (content-aware)**: Off by default. Fills small uncovered gaps, up to 5% of the image, by borrowing texture from nearby parts of the picture. The number of filled pixels is recorded in the panorama's `.json` file. If the image is too big to fill within the memory limit, the fill is skipped and the `.json` says so; the panorama itself is still written.
 - **Keep source images**: Off by default. When on, the individual frames are kept in a `Source` folder next to the panorama. When off they're deleted after a successful stitch.
 - **Take Panorama Key**: Click it and press a key, or unmap it. It can't be the same key as the photo key.
 
-Status shows what a running panorama is doing and how far along it is. Panoramas are always taken with the HUD and menus hidden, whatever **Automatic Menu Removal** is set to.
+Status shows what a running panorama is doing and how far along it is. Panoramas are always taken with the HUD and menus hidden, whatever **Automatic Menu Removal** is set to, and with the world frozen. Neither can be turned off.
 
 ---
 
@@ -234,7 +241,7 @@ Panoramas get a folder of their own inside **Path**, named the same way:
 | `Panorama_20260913_143022_417\Source\` | The individual frames. Deleted after a successful stitch unless **Keep source images** is on |
 | `Panorama_20260913_143022_417\Diagnostics\` | The scan plan and a stitch report. Kept and deleted together with `Source` |
 
-If a panorama fails, `Source` and `Diagnostics` are always kept so the problem can be looked into, and the notification gives the reason.
+If a panorama fails, `Diagnostics` is kept so the problem can be looked into, and the notification gives the reason. If the failure came after the camera had finished, `Source` is kept as well; if it came during the capture, the frames are deleted unless **Keep source images** is on.
 
 ---
 
@@ -246,7 +253,7 @@ When you take a still, the plugin reads the game's current field of view (first-
 - PNGs get a companion file named `<screenshot>.png.json` alongside the image containing the focal length, FOV, and image size. PNG doesn't have a reliable EXIF slot through the Windows encoder, so the companion file is the dependable route.
 - BMP gets nothing. TIF, GIF, and DDS shouldn't be relied on for this either.
 
-Stitching tools that read EXIF, or PhotoFileMerge V2 (pthotFileMerge V2 /V3 are not a part of any Skyrim Mod -- it has not been published)  which reads the companion file, can then line up shots without you typing in a focal length. If the FOV can't be read at capture time, the metadata is left out and the screenshot is otherwise normal.
+Stitching tools that read EXIF, or that read the companion file, can then line up shots without you typing in a focal length. If the FOV can't be read at capture time, the metadata is left out and the screenshot is otherwise normal.
 
 The conversion assumes the game's FOV value is the horizontal field of view. If you've changed the FOV with the console `fov` command, that's the value that gets used.
 
@@ -256,7 +263,9 @@ The conversion assumes the game's FOV value is the horizontal field of view. If 
 
 ### Settings: `Data\SKSE\Plugins\StorageUtilData\PrintScreen.json`
 
-The plugin owns this file. It's written when you close the MCM and read when the game starts. If it's missing or unreadable, a fresh one with defaults is written and you get a notification. You can edit it by hand between sessions. Every value is checked on load, and anything out of range is quietly put back to its default, usually with a notification so you know.
+The plugin owns this file. It's written when you close the MCM. It's read when the mod first starts in a playthrough (on a new game, or the first time you load a save after installing) and whenever you select **Reload settings file** in the MCM. If it's missing or unreadable at that point, a fresh one with defaults is written and you get a notification.
+
+Between those, the settings live in your save game. To edit the file by hand, close the MCM, edit and save the file, open the MCM, and select **Reload settings file**. Closing the MCM without reloading overwrites your edits. Every value is checked when the file is read, and anything out of range is put back to a safe value.
 
 Keys are stored in lower case. A file left over from V4's PapyrusUtil layout, with values nested under `int`, `float`, and `string`, is converted on first read.
 
@@ -295,9 +304,7 @@ Look here first when something's wrong. It records startup, the game version, wh
 
 **It captures a monitor, not the game window.** Desktop duplication grabs the first monitor attached to your primary graphics card. If Skyrim is running on a different monitor, you'll get the wrong screen. Windows also blanks any content it considers protected (some video players) in duplicated output.
 
-**Animations are capped at 15 seconds.** Frames are staged to disk during recording and then read back to build the file. For APNG every frame is loaded into memory at once, and 15 seconds at 30 fps of a 4K desktop is already a lot. The slider goes to 30 for historical reasons; anything higher than 15 is clamped, and you'll get a notification saying so when you change image type.
-
-**An animation FPS below 15 won't stick.** The settings check on load resets any value under 15 to 10. So 12 becomes 10, and 6 becomes 10. Values from 15 up are kept as you set them.
+**Animations are capped at 15 seconds.** Frames are staged to disk during recording and then read back to build the file. For APNG every frame is loaded into memory at once, and 15 seconds at 30 fps of a 4K desktop is already a lot. The slider stops at 15, and a higher value in the settings file is cut to 15.
 
 **The Quality and Optimize sliders are gone.** Earlier V5 builds showed them for animated captures, but neither one did anything. If your settings file still has `quality` or `optimize` entries from those builds, they're ignored.
 
@@ -308,6 +315,17 @@ Look here first when something's wrong. It records startup, the game version, wh
 ---
 
 ## Troubleshooting
+
+**Skyrim shows an Address Library error at startup, or the MCM says "Printscreen.dll not loaded".** Install the Address Library file for your exact game version, and check that you start the game through SKSE. If both are right, install or repair the Microsoft Visual C++ 2015-2022 Redistributable (x64).
+
+**A panorama says "with warnings".** Open the `.json` next to the image and look at `warnings`. The ones you're most likely to see:
+
+- `DOMAIN_WIDENED_TO_REALIZED_SWEEP`: normal. The frames covered a bit more than you asked for, and the extra was kept. On its own it doesn't cause the "with warnings" message.
+- `STATIC_OVERLAY_MASKED`: something on top of the game, such as an FPS counter, was in every frame and was ignored.
+- `INCOMPLETE_COVERAGE`: some pixels in the output had no captured coverage. The run fails rather than filling them with anything; check the source frames and try again.
+- `INCOMPLETE_COVERAGE`: some areas weren't covered. They're transparent in PNG and TIF, black in JPG and BMP.
+
+If `simulationFrozen` in the same file is `false`, the world wasn't confirmed frozen for every frame, so check moving characters for doubles.
 
 **Nothing appears in my folder.** Check **Path** in the MCM. On a fresh install it's `C:/Pictures`. Then check the log.
 
@@ -335,7 +353,22 @@ Works alongside ENB, ReShade, Steam and Discord overlays, and other SKSE plugins
 
 ## License
 
-PrintScreen V5 is GPL-3.0-or-later. Every release on Nexus or GitHub is accompanied by a corresponding-source bundle on the matching GitHub release, containing the plugin source and the source of every statically linked library. Releases up to 4.x were MIT and remain available on those terms.
+Copyright (C) 2026 Bill Lea (William G Lea). PrintScreen V5 is free software under the GNU General Public License, version 3 or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY, to the extent the law allows.
+
+You may use, share, and modify it. If you pass on the plugin, modified or not, you have to pass on the same rights: keep the license files with it, make the matching source code available, and license your version under the GPL too.
+
+The archive holds the full terms:
+
+| File | What it is |
+|------|------------|
+| `LICENSE` | The GPL-3.0 text |
+| `LICENSE-CommonLibSSE-NG-EXCEPTIONS.md` | Extra permissions from CommonLibSSE-NG that allow linking with Skyrim and SKSE |
+| `LICENSES.md` | Notices for the libraries built into the plugin, including CommonLibSSE-NG, OpenCV, DirectXTex, libpng, zlib, lodepng, spdlog, fmt, and MinHook's hde64 |
+| `SOURCE.txt` | Where to get the source for this exact build |
+
+Every release is accompanied by a corresponding-source bundle on the matching GitHub release, containing the plugin source and the source of every statically linked library. Releases up to 4.x were MIT and remain available on those terms.
+
+SKSE, SkyUI, and Address Library are separate mods by their own authors and aren't included.
 
 Source: https://github.com/Bill-Lea/Printscreenv5
 

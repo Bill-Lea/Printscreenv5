@@ -64,9 +64,11 @@ namespace
     // payload and metadata, but they do not turn a success into
     // "success with warnings" (spec 21.2 reserves that for results such as
     // INCOMPLETE_COVERAGE with expected holes or an edge-fill problem).
+    // DOMAIN_WIDENED_TO_REALIZED_SWEEP is normal for a partial panorama.
     bool IsInformational(const std::string& a_code)
     {
-        return a_code == "OUTPUT_EXCEEDS_SOURCE_RESOLUTION" || a_code == "GPU_FALLBACK";
+        return a_code == "OUTPUT_EXCEEDS_SOURCE_RESOLUTION" || a_code == "GPU_FALLBACK" ||
+               a_code == "DOMAIN_WIDENED_TO_REALIZED_SWEEP";
     }
 
     // Remove a directory tree we created; never throws.
@@ -154,7 +156,9 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
         json payload;
         json warnings = json::array();
         payload["seq"] = seq;
-        payload["edgeFillRequested"] = req.edgeFill;
+        // Deprecated (M2.2): edge fill was removed. These fields are kept
+        // for event-consumer compatibility and are always false.
+        payload["edgeFillRequested"] = false;
         payload["edgeFillApplied"] = false;
 
         fs::path dir;
@@ -207,9 +211,9 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
                 return;
             }
             payload["folder"] = U8(dir);
-            logger::info("PanoramaController: #{} {}x{} deg, projection {}, {} px, {}, edgeFill={}, keepSources={} -> {}",
+            logger::info("PanoramaController: #{} {}x{} deg, projection {}, {} px, {}, keepSources={} -> {}",
                          seq, req.horizontalCoverage, req.verticalCoverage, req.projection, req.outputWidth,
-                         type, req.edgeFill, req.keepSourceImages, U8(dir));
+                         type, req.keepSourceImages, U8(dir));
 
             if (req.cameraFOV > 0.0) {
                 // The camera module cannot change the game's FOV yet; record honestly.
@@ -265,7 +269,8 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
                     if (!fd.is_discarded() && fd.contains("freezeCallExecuted")) {
                         payload["freezeCallExecuted"] = fd.value("freezeCallExecuted", false);
                         payload["freeStateDropped"] = fd.value("freeStateDropped", false);
-                        if (!fd.value("freezeCallExecuted", false))
+                        payload["freezeHeldForAllFrames"] = fd.value("freezeHeldForAllFrames", false);
+                        if (!fd.value("freezeHeldForAllFrames", false))
                             warnings.push_back("SIMULATION_FREEZE_NOT_ENGAGED");
                     }
                 }
@@ -289,12 +294,11 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
                 return;
             }
 
-            // ================= Stitching / EdgeFilling / Encoding =================
+            // ================= Stitching / Encoding (M2.2: edge fill removed) =================
             PanoramaStitchService::Options o;
             o.outputWidth = static_cast<std::uint32_t>(req.outputWidth);
             o.overwrite = false;
             o.projection = req.projection;
-            o.edgeFill = req.edgeFill;
             o.outputStem = name;
             o.imageType = type;
             o.jpgQuality = req.jpgQuality;
@@ -309,10 +313,9 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 sp = PanoramaStitchService::Poll();
                 const std::string& st = sp.status;
-                const char* state = st.rfind("[EdgeFill]", 0) == 0 || st.rfind("Writing unfilled", 0) == 0
-                    ? "EdgeFilling"
-                    : (st.rfind("Encoding", 0) == 0 || st.rfind("Finishing", 0) == 0) ? "Encoding"
-                                                                                       : "Stitching";
+                const char* state = (st.rfind("Encoding", 0) == 0 || st.rfind("Finishing", 0) == 0)
+                    ? "Encoding"
+                    : "Stitching";
                 g.progress = 0.45f + 0.55f * static_cast<float>(std::clamp(sp.percent, 0.0, 100.0) / 100.0);
                 SetStatus(state, st);
                 if (!sp.running)
@@ -332,8 +335,9 @@ std::string PanoramaController::Start(const Request& a_req, std::uint32_t a_sequ
             payload["height"] = report.value("height", 0);
             if (report.contains("coverage"))
                 payload["uncoveredPercent"] = report["coverage"].value("uncoveredPercent", 0.0);
-            if (report.contains("edgeFill"))
-                payload["edgeFillApplied"] = report["edgeFill"].value("applied", false);
+            // Deprecated (M2.2): edge fill was removed. The fields are kept
+            // for Papyrus/JSON consumer compatibility and are always false.
+            payload["edgeFillApplied"] = false;
 
             if (!sp.succeeded) {
                 if (sp.error == "CANCELLED" || token->IsCancelled()) {

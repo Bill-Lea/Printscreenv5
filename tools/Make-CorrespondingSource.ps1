@@ -10,7 +10,6 @@
       deps/CommonLibSSE-NG/     the CommonLibSSE-NG tree CMake fetched (build\_deps\commonlibsse-src)
       deps/hde64-minhook/       the MinHook tree CMake fetched for hde64  (build\_deps\hde64-src)
       deps/vcpkg-sources/       the exact source tarballs vcpkg downloaded for every port
-                                (including OpenCV 4, used by the panorama edge fill)
       deps/vcpkg-ports/         the vcpkg port recipes (portfile.cmake, patches) at the pinned baseline, when available
       deps/VCPKG-BASELINE.txt   baseline commit, installed port versions and features
       BUILD.md, LICENSE*, LICENSES.md, MANIFEST.txt (SHA-256 of every file)
@@ -24,7 +23,7 @@
     vcpkg-get-python-packages) are build-time scripts and are not bundled.
 
 .PARAMETER Ref
-    Git ref to archive. Defaults to HEAD. Use the release tag (v5.5.0).
+    Git ref to archive. Defaults to HEAD. Use the release tag (v5.5.1).
 
 .PARAMETER BuildDir
     CMake build directory. Defaults to build\.
@@ -37,7 +36,7 @@
     Output directory. Defaults to dist\.
 
 .EXAMPLE
-    .\tools\Make-CorrespondingSource.ps1 -Ref v5.5.0
+    .\tools\Make-CorrespondingSource.ps1 -Ref v5.5.1
 #>
 [CmdletBinding()]
 param(
@@ -75,7 +74,6 @@ $VcpkgSources = @{
     "zlib"          = @{ Version = "1.3.1";      Features = "";            Files = @("madler-zlib-v1.3.1.tar.gz") }
     "lodepng"       = @{ Version = "2021-12-04"; Features = "";            Files = @("lvandeve-lodepng-8c6a9e30576f07bf470ad6f09458a2dcd7a6a84a.tar.gz") }
     "nlohmann-json" = @{ Version = "3.12.0";     Features = "";            Files = @("nlohmann-json-v3.12.0.tar.gz") }
-    "opencv4"       = @{ Version = "4.12.0";     Features = "core,thread"; Files = @("opencv-opencv-4.12.0.tar.gz") }
     "rapidcsv"      = @{ Version = "8.90";       Features = "";            Files = @("d99kris-rapidcsv-v8.90.tar.gz") }
     "simpleini"     = @{ Version = "4.25";       Features = "";            Files = @("brofield-simpleini-v4.25.tar.gz") }
     "spdlog"        = @{ Version = "1.16.0";     Features = "";            Files = @("gabime-spdlog-v1.16.0.tar.gz") }
@@ -204,9 +202,6 @@ foreach ($port in ($VcpkgSources.Keys | Sort-Object)) {
 $lines += ""
 $lines += "vcpkg-cmake, vcpkg-cmake-config and vcpkg-get-python-packages are build-time helper"
 $lines += "scripts that ship with the port recipes; they contain no code linked into the DLL."
-$lines += ""
-$lines += "OpenCV 4 is built with default features off (core, thread). Only its core, imgproc"
-$lines += "and photo modules are linked, for the panorama edge fill (src/Panorama/EdgeFill)."
 $lines += ""
 $lines += "CommonLibSSE-NG : https://github.com/alandtse/CommonLibSSE-NG tag v6.4.0, commit e7863a71523a2896c92ea9d3105c0d121dcdba0d (deps/CommonLibSSE-NG)"
 $lines += "hde64           : https://github.com/TsudaKageyu/minhook tag v1.3.4, src/hde only (deps/hde64-minhook)"

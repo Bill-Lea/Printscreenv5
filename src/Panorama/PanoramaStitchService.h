@@ -50,14 +50,11 @@ public:
         // -1 = equirectangular (or the plan's "projection" if present),
         //  0 = equirectangular, 1 = cylindrical, 2 = rectilinear
         int           projection  = -1;
-        bool          edgeFill    = false;  // §4.8 / §14.2.1
-        double        edgeFillMaxPercent = 5.0;   // §14.2.5.3
-        int           edgeFillMode = 4;     // EdgeFillParams::FillMode (4 = PATCHMATCH)
         Backend       backend     = Backend::Automatic;
         // §18 memory limit in MiB; 0 = automatic (60% of available
         // physical memory, clamped to 1..16 GiB).
         std::uint32_t memoryLimitMB = 0;
-        // Worker threads for CPU stitching and OpenCV; 0 = automatic
+        // Worker threads for CPU stitching; 0 = automatic
         // (half the hardware threads, 1..6) so the game keeps headroom.
         std::uint32_t threadBudget = 0;
         // Output naming / format (§22, §23). The image is written as

@@ -4,7 +4,7 @@
 // (spec §13, §14, §15; Phase 5, banded in Phase 7d)
 //
 // Inverse reprojection with feather blending in LINEAR light.
-// Engine-free (std-only): no RE::, no OpenCV (§14.2.6).
+// Engine-free (std-only): no RE::, no external image libraries.
 //
 // METHOD (§13.1, per destination pixel):
 //   1. world direction from the output pixel, per projection
