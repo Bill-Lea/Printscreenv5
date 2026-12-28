@@ -5,7 +5,7 @@ Author: William G Lea
 SKSE plugin for Skyrim Special Edition and Anniversary Edition
 Windows 10/11, Direct3D 11, CommonLibSSE-NG 6.4.0
 
-This document describes the plugin as the code stands. The panorama module (section 15) was added in 5.5.0 and is described from the 5.5.1 source; the settings schema (12.3), panorama (15), packaging (16), and known-issues (17) sections were checked again on 2026-12-27 against the 5.5.1 source. The remaining sections were last checked line by line against 5.0.6. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
+This document describes the plugin as the code stands. The panorama module (section 15) was added in 5.5.0 and is described from the 5.5.1 source; the settings schema (12.3), panorama (15), packaging (16), and known-issues (17) sections were checked again on 2026-12-27 against the 5.5.1 source. Sections 15.2 to 15.8 were revised on 2026-12-28 for the exact crop, recovery captures, cancellation, and view restore, which are newer than the 5.5.1 release. The remaining sections were last checked line by line against 5.0.6. Where the code and the previous documentation disagreed, the code won. Anything surprising is listed under "Known issues" at the end rather than glossed over.
 
 ---
 
@@ -339,9 +339,9 @@ The Scaleform helpers (`SetSubtitlesVisible`, `SetCompassVisible`, `SetHUDAlpha`
 Registered on `kDataLoaded` as a `MenuOpenCloseEvent` sink. Two jobs:
 
 1. Maintain a cached `isPaused_` flag. Every menu in `kPauseOrInputMenus`, or whose flags include `kPausesGame`, is recorded by name when it opens and removed by name when it closes; the flag is true while any is still recorded. `IsGamePaused` (native) returns this. Nothing in the shipped Papyrus calls it.
-2. Cancel captures. Only when `menusHidden_` is true, meaning a capture started with the Menu toggle on. Menus in `kIgnoredMenus` (console, HUD, fader, cursor, loading, tween, and the like) are skipped. If there's no live token it just restores the UI as a safety measure. Otherwise only a pause/input menu (in `kPauseOrInputMenus` or flagged `kPausesGame`) cancels: the sink locks its weak token, cancels, and restores the UI immediately. Any other menu opening, such as QuickLoot's `LootMenu` or a HUD overlay, is logged and ignored, since it is neither visible in the capture nor an interruption of gameplay; before this rule such popups cut every long video short.
+2. Cancel captures. Only when `menusHidden_` is true, meaning a capture started with the Menu toggle on. Menus in `kIgnoredMenus` (console, HUD, fader, cursor, loading, tween, and the like) are skipped. The Main Menu is deliberately not in that list, so quitting to it cancels a running capture. If there's no live token it just restores the UI as a safety measure. Otherwise only a pause/input menu (in `kPauseOrInputMenus` or flagged `kPausesGame`) cancels: the sink locks its weak token, cancels, and restores the UI immediately. Any other menu opening, such as QuickLoot's `LootMenu` or a HUD overlay, is logged and ignored, since it is neither visible in the capture nor an interruption of gameplay; before this rule such popups cut every long video short.
 
-The practical effect: with Automatic Menu Removal off, opening a menu never cancels a capture.
+The practical effect: with Automatic Menu Removal off, opening a menu never cancels a `TakePhoto` capture. Panoramas always hide the UI and arm the sink's token themselves, so for them the rule applies whatever that toggle says (section 15.8).
 
 ### ConsoleCommandQueue
 
@@ -545,8 +545,8 @@ bool   IsPanoramaBusy()
 `PanoramaController::Start` validates the request and runs everything on one detached worker thread:
 
 1. **Validating.** Projection and coverage limits (rectilinear needs both angles under 180, cylindrical needs vertical under 180), output path, busy state.
-2. **Capturing** (owns camera and UI). `PanoramaUIGuard::Acquire` hides the UI through `UIController::HideAll` plus `MenuEventSink::SetMenusHidden(true)`, waits until `RE::UI::IsShowingMenus()` reads false, and lets two presented frames pass. The capture then closes any pausing menu that is still open (the MCM, for example) and waits up to two seconds for the game to unpause, failing with `GAME_PAUSED` if it doesn't. The pause check is made only here; a menu opened later in the sweep surfaces as a UI or frame error instead (`UI_VISIBILITY_CHANGED`, `RENDER_STAGNATION`). `PanoramaFreeze::Engage` then enters the free camera and sets `Main::freezeTime`, so actors and physics stop while rendering continues; MainQuest always passes `FreezeSimulation` = True, and a run where the freeze was not verified on every frame finishes with a `SIMULATION_FREEZE_NOT_ENGAGED` warning. The evidence goes to `Diagnostics\FreezeDiag.json` (`freezeHeldForAllFrames`, `framesFrozen`, and actor positions before and after; up to about 3 units of idle drift is normal and the tolerance is 5). `PanoramaCamera::Acquire` takes over PlayerCamera's free-camera state, seeded from the live camera position and orientation. `PanoramaScanPlanner` lays out a yaw/pitch grid around the current heading (`centerYawDeg`) from the coverage, the effective FOV, and the minimum overlap, and writes `Diagnostics\ScanPlan.json`. For each cell: `AimTo` on the game thread, `Verify` the world transform (position within 0.01 units, orientation within 0.05°), check the UI is still hidden, acquire a frame, crop it to the game window's client rectangle, and encode `Source\FrameNNNN.png` with a `FrameNNNN.json` carrying the camera pose and intrinsics. The freeze, camera, and UI are restored, in that order, before the stitch starts, on success, failure, or cancel.
-3. **Stitching / Encoding.** `PanoramaStitchService` reads the plan and frame metadata. The outermost frames usually reach past the requested coverage, so it widens the output domain to that realized sweep, shrinking the widening until the planner's validation finds no holes. On tangent-plane axes (both for rectilinear, vertical for cylindrical) the widening is limited to 25% more tangent extent, and it is dropped if the image would pass 65535 pixels in height. It reports `DOMAIN_WIDENED_TO_REALIZED_SWEEP`. The output height is derived from the widened domain, so it can differ from the MCM's **Size** line. It then estimates memory before decoding anything, and picks a mode: *streamed* (output bands go straight to the writer, no whole-image buffer, any size up to 32768 wide) or *whole* (one image in memory, used when it fits the memory limit). The backend is D3D11 compute (`PanoramaGPUStitcher`, shader compiled from an embedded HLSL string with `D3DCompile`), falling back to `PanoramaCPUStitcher` on failure; the fallback is logged and reported as a `GPU_FALLBACK` warning. Coverage is measured and uncovered areas are classified as expected (outside the validated domain) or unexpected. Any remaining uncovered pixel fails the run with `INCOMPLETE_COVERAGE`; nothing is ever synthesized. Then the encode.
+2. **Capturing** (owns camera and UI). `PanoramaUIGuard::Acquire` hides the UI through `UIController::HideAll` plus `MenuEventSink::SetMenusHidden(true)`, waits until `RE::UI::IsShowingMenus()` reads false, and lets two presented frames pass. The capture then closes any pausing menu that is still open (the MCM, for example) and waits up to two seconds for the game to unpause, failing with `GAME_PAUSED` if it doesn't. The pause check is made only here; a pausing menu opened later in the sweep cancels the run through `MenuEventSink` (section 15.8). `PanoramaCamera::SavePreEngageState` records the user's camera state and view, and `PanoramaFreeze::Engage` then enters the free camera and sets `Main::freezeTime`, so actors and physics stop while rendering continues; MainQuest always passes `FreezeSimulation` = True, and a run where the freeze was not verified on every frame finishes with a `SIMULATION_FREEZE_NOT_ENGAGED` warning. The evidence goes to `Diagnostics\FreezeDiag.json` (`freezeHeldForAllFrames`, `framesFrozen`, and actor positions before and after; up to about 3 units of idle drift is normal and the tolerance is 5). `PanoramaCamera::Acquire` takes over PlayerCamera's free-camera state, seeded from the live camera position and orientation. It pushes the free state only if the freeze hasn't already entered it, so the engine's stack of states to return to never holds our own. `PanoramaScanPlanner` lays out a yaw/pitch grid around the current heading (`centerYawDeg`) from the coverage, the effective FOV, and the minimum overlap, plus an overscan margin around the requested area, and writes `Diagnostics\ScanPlan.json`. For each cell: `AimTo` on the game thread, wait for the view to settle, check for cancellation, check the UI is still hidden, acquire a frame, check that the camera position hasn't drifted by more than 0.01 units (`PIVOT_DRIFT`), crop it to the game window's client rectangle, and encode `Source\FrameNNNN.png` with a `FrameNNNN.json` carrying the camera pose and intrinsics. When the grid is done the realized orientations are checked against the requested area, with recovery captures for any gap (section 15.7). The freeze, camera, and UI are restored, in that order, before the stitch starts, on success, failure, or cancel.
+3. **Stitching / Encoding.** `PanoramaStitchService` reads the plan and frame metadata. The outermost frames usually reach past the requested coverage, so it widens the output domain to that realized sweep, shrinking the widening until the planner's validation finds no holes. On tangent-plane axes (both for rectilinear, vertical for cylindrical) the widening is limited to 25% more tangent extent, and it is dropped if the image would pass 65535 pixels in height. It reports `DOMAIN_WIDENED_TO_REALIZED_SWEEP`. The widening affects only what is stitched: the export is cropped to exactly the requested box (`PanoramaShared::ComputeExactCrop`, a pure sub-image copy with no resampling), and the render width is scaled so that the cropped width lands on the requested one. If it lands a pixel off, `OUTPUT_WIDTH_ADJUSTED` is reported. The service then estimates memory before decoding anything, and picks a mode: *streamed* (output bands go straight to the writer, no whole-image buffer, any size up to 32768 wide) or *whole* (one image in memory, used when it fits the memory limit). The backend is D3D11 compute (`PanoramaGPUStitcher`, shader compiled from an embedded HLSL string with `D3DCompile`), falling back to `PanoramaCPUStitcher` on failure; the fallback is logged and reported as a `GPU_FALLBACK` warning. Coverage is measured and uncovered areas are classified as expected (outside the validated domain) or unexpected. Any uncovered pixel in the exported image fails the run with `INCOMPLETE_COVERAGE`; nothing is ever synthesized. Then the encode.
 4. **Completed | Failed | Cancelled.** Exactly one completion callback per accepted request.
 
 The memory limit is automatic: 60% of available physical memory, clamped to 1 to 16 GiB. CPU stitching uses half the hardware threads, between 1 and 6, so the game keeps headroom.
@@ -579,10 +579,10 @@ Mod event `PrintScreenPanoramaComplete`, queued to the game thread after the UI 
 Failure codes that can appear in `error`:
 
 - Capture: `OUTPUT_DIR_NOT_EMPTY`, `INVALID_OUTPUT_PATH`, `FOV_UNAVAILABLE`, `PLANNING_FAILED: <reason>`, `UI_SUPPRESSION_FAILED`, `UI_VISIBILITY_CHANGED`, `GAME_PAUSED`, `CAMERA_ACQUIRE_FAILED`, `CAMERA_AIM_FAILED`, `PIVOT_DRIFT`, `DUPLICATION_INIT_FAILED`, `FRAME_ACQUIRE_FAILED`, `RENDER_STAGNATION`, `UNSUPPORTED_PIXEL_FORMAT`, `GAME_WINDOW_NOT_FOUND`, `GAME_WINDOW_EMPTY`, `GAME_WINDOW_MOVED`, `GAME_WINDOW_NOT_FULLY_ON_CAPTURED_MONITOR`, `OUTPUT_RECT_UNAVAILABLE`, `CROP_ALLOC_FAILED`, `IMAGE_VALIDATION_FAILED`, `ENCODE_FAILED`, `CAPTURE_FAILED`, `EXCEPTION`.
-- Stitch: `STITCHING_FAILED`, `NO_SOURCES`, `SOURCE_DIR_MISSING`, `SOURCE_DECODE_FAILED`, `SOURCE_SIZE_MISMATCH`, `INVALID_COVERAGE_DOMAIN`, `INVALID_OUTPUT_SIZE`, `MEMORY_LIMIT_EXCEEDED`, `OUT_OF_MEMORY`, `GPU_PROCESSING_FAILED`, `STITCH_FAILED`, `INCOMPLETE_COVERAGE` (unexpected gaps with edge fill off), `OUTPUT_EXISTS`, `OUTPUT_WRITE_FAILED`.
+- Stitch: `STITCHING_FAILED`, `NO_SOURCES`, `SOURCE_DIR_MISSING`, `SOURCE_DECODE_FAILED`, `SOURCE_SIZE_MISMATCH`, `INVALID_COVERAGE_DOMAIN`, `INVALID_OUTPUT_SIZE`, `MEMORY_LIMIT_EXCEEDED`, `OUT_OF_MEMORY`, `GPU_PROCESSING_FAILED`, `STITCH_FAILED`, `INCOMPLETE_COVERAGE` (any uncovered exported pixel), `OUTPUT_EXISTS`, `OUTPUT_WRITE_FAILED`.
 - Either: `INTERNAL_ERROR`, `CANCELLED`.
 
-Warning codes: `DOMAIN_WIDENED_TO_REALIZED_SWEEP`, `OUTPUT_EXCEEDS_SOURCE_RESOLUTION`, `GPU_FALLBACK`, `STATIC_OVERLAY_MASKED`, `CAMERA_FOV_NOT_APPLIED`, `SIMULATION_FREEZE_NOT_ENGAGED`, `EDGE_FILL_FAILED`, `EDGE_FILL_MEMORY_LIMIT`, `EDGE_FILL_CROPPED_INSTEAD`, `UNEXPECTED_UNCOVERED`, `INCOMPLETE_COVERAGE`, `COVERAGE_LOST_IN_FORMAT`, `SPHERE_TAG_FAILED`, `PLAN_MISSING`, `METADATA_WRITE_FAILED`.
+Warning codes: `DOMAIN_WIDENED_TO_REALIZED_SWEEP`, `OUTPUT_EXCEEDS_SOURCE_RESOLUTION`, `GPU_FALLBACK`, `STATIC_OVERLAY_MASKED`, `CAMERA_FOV_NOT_APPLIED`, `SIMULATION_FREEZE_NOT_ENGAGED`, `OUTPUT_WIDTH_ADJUSTED`, `COVERAGE_MASK_WRITE_FAILED`, `UNEXPECTED_UNCOVERED`, `INCOMPLETE_COVERAGE`, `COVERAGE_LOST_IN_FORMAT`, `SPHERE_TAG_FAILED`, `PLAN_MISSING`, `METADATA_WRITE_FAILED`.
 
 ### 15.6 Papyrus side
 
@@ -602,9 +602,45 @@ Properties on `Printscreen_MainQuest_script`, persisted under the same names in 
 | `PanoramaEdgeFill` | int (bool) | 0 | |
 | `Key_TakePanorama` | int | -1 | -1 = unbound; must differ from `Key_TakePhoto` |
 
-`ReadPanoramaJson` reads each key independently and keeps the default when it's missing. `PanoramaEdgeFill` is deprecated (M2.2): an old settings file still loads, but the value is ignored. The panorama key is registered by `_RegisterPanorama` alongside the photo key, and `OnKeyUp` routes it to `_OnPanoramaKey`, which applies the same 0.75 s debounce, cancels a running panorama, refuses while a `TakePhoto` capture is busy, and otherwise calls `StartPanorama` with the saved settings. The MCM Panorama page greys out every option except the key while `IsPanoramaBusy()` is true, shows `GetPanoramaStatus()` and progress, and offers **Cancel running panorama**. Its **Size** line computes the output height in Papyrus with the same formulas the stitcher uses: `w * v / h` (equirectangular), `w / h_rad * 2 * tan(v/2)` (cylindrical), `w * tan(v/2) / tan(h/2)` (rectilinear).
+`ReadPanoramaJson` reads each key independently and keeps the default when it's missing. `PanoramaEdgeFill` is deprecated (M2.2): an old settings file still loads, but the value is ignored. The panorama key is registered by `_RegisterPanorama` alongside the photo key, and `OnKeyUp` routes it to `_OnPanoramaKey`, which applies the same 0.75 s debounce, cancels a running panorama, refuses while a `TakePhoto` capture is busy, and otherwise calls `StartPanorama` with the saved settings. The MCM Panorama page greys out every option except the key while `IsPanoramaBusy()` is true, shows `GetPanoramaStatus()` and progress, and offers **Cancel running panorama**. That option calls `CancelPanorama()` and then waits, in 0.1 s `Utility.WaitMenuMode` steps for at most 5 s, until `IsPanoramaBusy()` is false before it calls `ForcePageReset()`. Resetting at once redrew the page while the run was still winding down and left every option disabled. Its **Size** line computes the output height in Papyrus with the same formulas the stitcher uses: `w * v / h` (equirectangular), `w / h_rad * 2 * tan(v/2)` (cylindrical), `w * tan(v/2) / tan(h/2)` (rectilinear).
 
-### 15.7 Threading
+### 15.7 Coverage check and recovery captures
+
+The sweep in `PanoramaCapture` is an outer loop around the per-frame loop. After each pass, `PanoramaScanPlanner::ValidateCoverage` tests the orientations actually captured against the requested area, while the world is still frozen:
+
+- **Covered:** the outer loop ends and the restore runs.
+- **Gaps found:** one targeted capture per uncovered cluster (at most 16) is appended, and the outer loop makes another pass to take them. This happens at most `maxRecoveryAttempts` times (2). It is refused with `SCENE_STATE_LOST` if the freeze is no longer verifiably held, because frames from a live scene can't be mixed with frozen ones.
+- **Still uncovered after that:** the loop ends anyway, a warning is logged, and the stitcher decides.
+
+`recoveryPending` is the flag that decides between another pass and the exit. Every pass that doesn't set it must leave the loop: without that exit the worker spins forever, still busy, with the camera and UI never restored and no cancel check reached.
+
+Yaw values passed to `ValidateCoverage` are relative to the panorama centre, not world headings. Only `AimTo` and the per-frame metadata use world headings (`centerYawDeg + yaw`). The result is written to `Diagnostics\CoveragePrediction.json`.
+
+### 15.8 Cancellation and restoring the view
+
+A panorama's `CancellationToken` can be set by:
+
+- `CancelPanorama()`, from the panorama key or the MCM;
+- `MenuEventSink`, when a pausing menu or the Main Menu opens during the sweep. The capture arms the sink's token once the UI is hidden and clears it when the capture stage ends, so opening the MCM during stitching doesn't cancel;
+- the load hook, when a save is loaded or a new game starts.
+
+It is checked before each aim, again after the settle wait and before the UI check (which would otherwise hide the menu the player has just opened), inside `FrameAcquirer`, and between stitch bands.
+
+Every way out of the sweep restores in the same order: `PanoramaFreeze::Release`, `PanoramaCamera::Restore`, `PanoramaUIGuard::Restore`. Destructors cover exceptions.
+
+Putting the camera *state* back is not enough. The third-person view was observed to come back with its orbit around the player reset. `PanoramaCamera` therefore saves the view before the freeze engages (`SaveUserView`) and writes it back afterwards (`ApplyUserView`):
+
+| Camera before the run | What is restored |
+|-----------------------|------------------|
+| First person and other states | Camera state; the player's heading and pitch |
+| Third person, mounted, bleedout, dragon | The same, plus `freeRotation`, `freeRotationEnabled`, target and current yaw, and the zoom offsets of `ThirdPersonState` |
+| Free camera (`tfc`) | Free-camera state with its saved position and rotation |
+
+`Restore` calls `SetState` only if the engine hasn't already returned to the saved state. `VerifyRestoredView` then compares the rendered camera with the saved direction and position, up to six times at 50 ms intervals, and applies the view again if it is off by more than 1 degree or 15 units. The check is skipped while a menu has the game paused, because the camera doesn't update then; the values take effect when the menu closes. The main-thread hand-off is tried up to five times, 4 s each, so a hitch can't leave the free camera on.
+
+Log lines to look for, all prefixed `PanoramaCamera:`: `saved view`, `view restored (off by ...)`, and the warning `view NOT fully restored`.
+
+### 15.9 Threading
 
 | What | Thread |
 |------|--------|
@@ -614,7 +650,7 @@ Properties on `Printscreen_MainQuest_script`, persisted under the same names in 
 | GPU stitch | worker, on its own D3D11 device |
 | `PrintScreenPanoramaComplete` dispatch | queued to the game thread |
 
-Cancellation uses the same `CancellationToken` as the capture pipeline and is checked between frames and between stitch bands.
+Cancellation uses the same `CancellationToken` as the capture pipeline; section 15.8 lists where it is checked.
 
 ---
 
@@ -638,7 +674,7 @@ The plugin statically links CommonLibSSE-NG 6.4.0 (GPL-3.0-or-later with a Moddi
 | Notices for MIT, BSD, zlib, libpng, and Apache-2.0 components | `LICENSES.md` |
 | No added restrictions (GPL-3.0 section 10) | the permission settings on the download page must allow re-uploading, modification, forks, and commercial use |
 
-OpenCV 4.12.0 is the only Apache-2.0 component. Apache-2.0 is compatible with GPL version 3 but not version 2, so the project can't be offered under GPL-2.0. The port is built with default features off; IPP, ITT, and OpenCL are all off, so no proprietary Intel IPP code is linked. Turning IPP on would add a component whose license isn't GPL-compatible.
+5.5.x builds made before M2.2 linked OpenCV 4.12.0 (Apache-2.0) for the edge fill. It was removed together with the edge fill and is no longer linked. `LICENSES.md` and the `SOURCE.txt` text in `tools/Package-Mod.ps1` still mention it and need updating before the next release.
 
 The Direct3D, Media Foundation, and WIC libraries and the Visual C++ runtime are System Libraries and aren't shipped. The DLL needs the Visual C++ 2015-2022 x64 runtime (`MSVCP140`, `VCRUNTIME140`, `VCRUNTIME140_1`, `CONCRT140`, `VCOMP140`) and, through CommonLibSSE-NG, the Address Library file for the running game version.
 
@@ -696,6 +732,8 @@ Limits by design:
 - 5.5.0: the panorama module (section 15), with its own key, MCM page, and completion event, plus OpenCV 4 for the edge fill. The version is now read from the DLL at runtime, so MainQuest's `Version` always matches the installed plugin.
 - 5.5.1: the world is always frozen during a panorama, full spherical PNG and JPG files carry the 360 photo tag, and edge fill works on the uncropped edges. Added **Reload settings file**. Tall cylindrical and rectilinear panoramas no longer fail because of the widening step, and normal widening no longer counts as a warning.
 - M2.2 (unreleased): the content-aware edge fill (PatchMatch, OpenCV) was removed entirely — OpenCV is no longer a dependency. Every exported pixel is captured imagery; any uncovered pixel fails with `INCOMPLETE_COVERAGE`. The `EdgeFill` Papyrus parameter and the `PanoramaEdgeFill` setting are deprecated and ignored.
+- M2.4 to M2.10 (unreleased): the sweep captures an overscan margin, checks its own coverage, and takes recovery captures while the world is still frozen; the export is cropped to exactly the requested area.
+- 2026-12-28 (unreleased): fixed the capture loop that never ended once the sweep was complete, which left the camera unrestored, ignored cancel, and kept the MCM page locked. Fixed the coverage check comparing world headings with centre-relative angles. The player's view (orbit, tilt, zoom, heading) is now saved and restored, and the result is checked and logged. Pausing menus and the Main Menu cancel a panorama cleanly, and the MCM page unlocks after a cancel.
 
 ---
 

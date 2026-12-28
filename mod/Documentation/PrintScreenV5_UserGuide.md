@@ -106,17 +106,23 @@ Panoramas have their own key, set on the MCM's Panorama page. It's unbound on a 
 1. Stand where you want the panorama taken from and face the middle of the view you want. The panorama is centred on the direction the camera faces when you press the key.
 2. Press the Take Panorama key. You get "Panorama started - keep still until the camera stops".
 3. Let go of the controls. The plugin hides the HUD, takes over the camera, and turns it in steps across the area you chose, grabbing a frame at each stop. The camera turns around a fixed point and doesn't move, so nothing you do to your character shows up in the frames. The world is frozen while the frames are taken, so followers, other characters, and physics objects stay put. Weather, water, and some visual effects can still change a little between frames.
-4. When the camera stops, control comes back and the HUD returns. Stitching then carries on in the background, and you can keep playing.
+4. When the camera stops, you get your own view back: the same direction, tilt, and zoom you had when you pressed the key. The HUD returns and the world starts moving again. Stitching then carries on in the background, and you can keep playing.
 5. When the file is written you get "Panorama saved: ..." with the file name. If there is anything to note about the run, the message ends with "(with warnings - see the .json)". Troubleshooting explains the common ones.
 
-Press the panorama key again while one is running to cancel it, or use **Cancel running panorama** on the Panorama page. A cancelled panorama leaves no files behind unless **Keep source images** is on.
+There are three ways to cancel a panorama:
+
+- Press the panorama key again. This works while the camera is turning and while the image is being stitched.
+- Open a menu that pauses the game (the inventory, the map, the Escape menu) while the camera is turning. Quitting to the main menu does the same.
+- Select **Cancel running panorama** on the MCM's Panorama page. This is the one to use while the image is being stitched, since opening the menu during the camera sweep has already cancelled it.
+
+Cancelling takes a moment. The button shows "Cancelling..." until the panorama has stopped, and then the page unlocks so you can change settings again. Your view and the HUD come back just as they do after a finished panorama. A cancelled panorama leaves no files behind unless **Keep source images** is on.
 
 A few rules:
 
 - Only one capture runs at a time. The photo key is refused while a panorama is running, and the panorama key is refused while a screenshot, animation, or video is running.
-- Don't open a menu or pause the game while the camera is turning. The panorama can't continue and stops with an error; the notification says why.
+- Don't open a menu while the camera is turning unless you want to cancel. The console doesn't cancel cleanly, so leave it closed until the camera stops.
 - The game window has to sit entirely on one monitor. In windowed mode, don't move the window during the capture.
-- Your camera, HUD setting, and `tm` state are put back the way they were when the capture ends, whether it succeeded, failed, or was cancelled.
+- Your camera view, HUD setting, and `tm` state are put back the way they were when the capture ends, whether it succeeded, failed, or was cancelled. This covers first person, third person (including where you had swung the camera around your character), and the `tfc` free camera.
 
 ### The settings summary spell
 
@@ -188,7 +194,7 @@ Video frames are encoded as they're captured and streamed straight to the file, 
 
 ### Panorama page
 
-Everything on this page except the key is greyed out while a panorama is running.
+Everything on this page except the key and **Cancel running panorama** is greyed out while a panorama is running. It unlocks when the panorama finishes or is cancelled; if the page was already open when that happened, leave it and come back to refresh it.
 
 Coverage:
 
@@ -204,8 +210,8 @@ Output:
   - Equirectangular is what 360 viewers expect. A full spherical capture comes out exactly twice as wide as it is tall. It's the only projection that can reach straight up and down, so a vertical of 180 always uses it. A full spherical PNG or JPG also carries the standard 360 photo tag, so viewers and web sites that support it can open it as a sphere without being told.
   - Cylindrical stretches less near the top and bottom. Vertical must be under 180.
   - Rectilinear keeps straight lines straight, like a very wide normal lens. Both angles must be under 180, and the edges stretch a lot as you approach that.
-- **Width (pixels)**: 2048, 4096, 8192 (default), 16384, or 32768. The height follows from the coverage and projection, and the **Size** line shows what the coverage you asked for works out to. The finished file can be a little taller or shorter, because everything the frames captured cleanly is kept, even where that's slightly more than you asked for. The exact size and coverage are in the panorama's `.json` file. Asking for more width than your frames hold detail for just adds pixels; the panorama's `.json` file warns you when that happens.
-- **File type**: PNG (default), JPG, TIF, or BMP. PNG and TIF keep any areas the frames didn't cover transparent. JPG and BMP can't, so those areas come out black. JPG uses the **JPG Compression** value from the Settings page.
+- **Width (pixels)**: 2048, 4096, 8192 (default), 16384, or 32768. The height follows from the coverage and projection, and the **Size** line shows what it works out to. The camera captures a little more than you asked for so the edges are clean, and the finished image is then cropped to the coverage you chose. It can differ from the **Size** line by a pixel or so. The exact size and coverage are in the panorama's `.json` file. Asking for more width than your frames hold detail for just adds pixels; the panorama's `.json` file warns you when that happens.
+- **File type**: PNG (default), JPG, TIF, or BMP. A finished panorama has no uncovered areas; if some of the image couldn't be captured, the panorama fails instead. JPG uses the **JPG Compression** value from the Settings page.
 
 Options:
 
@@ -237,7 +243,7 @@ Panoramas get a folder of their own inside **Path**, named the same way:
 | File | What it is |
 |------|------------|
 | `Panorama_20260913_143022_417\Panorama_20260913_143022_417.png` | The panorama, in the file type you picked |
-| `Panorama_20260913_143022_417\Panorama_20260913_143022_417.json` | Details of the run: settings, coverage, any warnings, and edge-fill counts |
+| `Panorama_20260913_143022_417\Panorama_20260913_143022_417.json` | Details of the run: settings, coverage, and any warnings |
 | `Panorama_20260913_143022_417\Source\` | The individual frames. Deleted after a successful stitch unless **Keep source images** is on |
 | `Panorama_20260913_143022_417\Diagnostics\` | The scan plan and a stitch report. Kept and deleted together with `Source` |
 
@@ -320,12 +326,14 @@ Look here first when something's wrong. It records startup, the game version, wh
 
 **A panorama says "with warnings".** Open the `.json` next to the image and look at `warnings`. The ones you're most likely to see:
 
-- `DOMAIN_WIDENED_TO_REALIZED_SWEEP`: normal. The frames covered a bit more than you asked for, and the extra was kept. On its own it doesn't cause the "with warnings" message.
+- `DOMAIN_WIDENED_TO_REALIZED_SWEEP`: normal. The frames covered a bit more than was planned. The finished image is still cropped to what you asked for. On its own it doesn't cause the "with warnings" message.
 - `STATIC_OVERLAY_MASKED`: something on top of the game, such as an FPS counter, was in every frame and was ignored.
-- `INCOMPLETE_COVERAGE`: some pixels in the output had no captured coverage. The run fails rather than filling them with anything; check the source frames and try again.
-- `INCOMPLETE_COVERAGE`: some areas weren't covered. They're transparent in PNG and TIF, black in JPG and BMP.
 
 If `simulationFrozen` in the same file is `false`, the world wasn't confirmed frozen for every frame, so check moving characters for doubles.
+
+**A panorama fails with `INCOMPLETE_COVERAGE`.** Part of the image wasn't captured. The plugin never makes up missing areas, so the panorama fails instead. Try again, with a higher **Minimum overlap** if it keeps happening.
+
+**The Panorama page stays greyed out, or the camera doesn't come back after a panorama.** Test builds from late December 2026 had this fault: the panorama never finished, so it couldn't be cancelled. Install the current DLL and scripts together and restart the game. If it still happens, look in the log for lines starting with `PanoramaCamera:`. They say whether your view was restored and how far off it was. Send them with your report.
 
 **Nothing appears in my folder.** Check **Path** in the MCM. On a fresh install it's `C:/Pictures`. Then check the log.
 
@@ -363,7 +371,7 @@ The archive holds the full terms:
 |------|------------|
 | `LICENSE` | The GPL-3.0 text |
 | `LICENSE-CommonLibSSE-NG-EXCEPTIONS.md` | Extra permissions from CommonLibSSE-NG that allow linking with Skyrim and SKSE |
-| `LICENSES.md` | Notices for the libraries built into the plugin, including CommonLibSSE-NG, OpenCV, DirectXTex, libpng, zlib, lodepng, spdlog, fmt, and MinHook's hde64 |
+| `LICENSES.md` | Notices for the libraries built into the plugin, including CommonLibSSE-NG, DirectXTex, libpng, zlib, lodepng, spdlog, fmt, and MinHook's hde64 |
 | `SOURCE.txt` | Where to get the source for this exact build |
 
 Every release is accompanied by a corresponding-source bundle on the matching GitHub release, containing the plugin source and the source of every statically linked library. Releases up to 4.x were MIT and remain available on those terms.
